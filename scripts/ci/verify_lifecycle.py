@@ -91,7 +91,7 @@ def main():
     env = os.environ.copy()
     env["MODEL_VERSION"] = version
     subprocess.run(
-        ["docker", "compose", "--profile", "serving", "up", "-d", "--build", "--no-deps", "api"],
+        ["docker", "compose", "up", "-d", "--build", "--no-deps", "api"],
         env=env, check=True,
     )
     ready = wait_for_http(f"{api_url}/ready", 180)
@@ -104,12 +104,16 @@ def main():
     if not (ready.json().get("model_version") == version
             and metadata.status_code == 200 and metadata.json().get("model_version") == version
             and prediction.status_code == 200 and prediction.json().get("model_version") == version
+            and prediction.json().get("prediction_id")
             and isinstance(prediction.json().get("prediction"), int)
             and invalid.status_code == invalid_value.status_code == 422):
         raise AssertionError("Containerized API did not serve the exact promoted version or reject invalid input")
+    metrics = requests.get(f"{api_url}/metrics", timeout=5)
+    if metrics.status_code != 200 or "inference_model_ready 1" not in metrics.text:
+        raise AssertionError("Inference metrics did not report the ready model")
 
     env["MODEL_VERSION"] = "999999"
-    subprocess.run(["docker", "compose", "--profile", "serving", "up", "-d", "--no-deps", "api"],
+    subprocess.run(["docker", "compose", "up", "-d", "--no-deps", "api"],
                    env=env, check=True)
     wait_for_http(f"{api_url}/health", 60)
     unready = requests.get(f"{api_url}/ready", timeout=5)
@@ -117,7 +121,7 @@ def main():
         raise AssertionError("API claimed readiness for a missing registry version")
 
     env["MODEL_VERSION"] = version
-    subprocess.run(["docker", "compose", "--profile", "serving", "up", "-d", "--no-deps", "api"],
+    subprocess.run(["docker", "compose", "up", "-d", "--no-deps", "api"],
                    env=env, check=True)
     restored = wait_for_http(f"{api_url}/ready", 120)
     if restored.json().get("model_version") != version:

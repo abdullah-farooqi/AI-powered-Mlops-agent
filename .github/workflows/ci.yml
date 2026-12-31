@@ -25,9 +25,16 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
       - name: Lint
-        run: flake8 agent/ api/ training/ dags/ deployment/ tests/ scripts/
+        run: flake8 agent/ api/ control/ training/ dags/ deployment/ tests/ scripts/
       - name: Unit and local registry integration tests
-        run: pytest -q --cov=agent --cov=api --cov=training --cov=deployment --cov-report=term tests/ api/
+        run: pytest -q --cov=agent --cov=api --cov=control --cov=training --cov=deployment --cov-report=term tests/ api/
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Build team UI
+        run: npm ci --prefix ui --no-audit --no-fund && npm run build --prefix ui
       - name: Validate deployment manifests and Compose configuration
         run: |
           python - <<'PY'
@@ -39,12 +46,12 @@ jobs:
               assert manifest['apiVersion'] and manifest['kind'] and manifest['metadata']['name'], path
           print('Kubernetes manifests parsed')
           PY
-          docker compose config --quiet
+          POSTGRES_PASSWORD=ci-test KEY_ENCRYPTION_KEY=ci-test KEYCLOAK_ADMIN_USER=ci-test KEYCLOAK_ADMIN_PASSWORD=ci-test AIRFLOW_PASSWORD=ci-test GRAFANA_ADMIN_USER=ci-test GRAFANA_ADMIN_PASSWORD=ci-test docker compose config --quiet
 
   service-integration:
     needs: checks
     runs-on: ubuntu-latest
-    timeout-minutes: 35
+    timeout-minutes: 65
     env:
       MLFLOW_TRACKING_URI: http://127.0.0.1:5060
       MLFLOW_HTTP_REQUEST_TIMEOUT: '3'
@@ -53,6 +60,15 @@ jobs:
       AIRFLOW_USER: admin
       AIRFLOW_PASSWORD: admin
       API_BASE_URL: http://127.0.0.1:8001
+      POSTGRES_PASSWORD: ci-test-password
+      KEY_ENCRYPTION_KEY: ci-test
+      KEYCLOAK_ADMIN_USER: ci-admin
+      KEYCLOAK_ADMIN_PASSWORD: ci-test-password
+      GRAFANA_ADMIN_USER: ci-admin
+      GRAFANA_ADMIN_PASSWORD: ci-test-password
+      FEATURE_SAMPLE_RATE: '1'
+      MONITOR_INTERVAL_SECONDS: '60'
+      OPENAI_BASE_URL: http://provider-stub:8003/v1
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: actions/setup-python@v7.1.0
@@ -60,11 +76,31 @@ jobs:
           python-version: '3.11'
           cache: pip
       - name: Install integration client dependencies
-        run: python -m pip install mlflow-skinny==2.18.0 requests==2.32.3
+        run: python -m pip install mlflow-skinny==2.18.0 requests==2.32.3 'cryptography>=43,<47'
+      - name: Generate test encryption key
+        run: python -c 'from cryptography.fernet import Fernet; print("KEY_ENCRYPTION_KEY=" + Fernet.generate_key().decode())' >> "$GITHUB_ENV"
       - name: Start pinned Airflow and MLflow services
-        run: docker compose up -d mlflow airflow
+        run: docker compose up -d mlflow airflow postgres
       - name: Verify training, promotion, and containerized inference
         run: python -m scripts.ci.verify_lifecycle
+      - name: Keep the verified model version for the application
+        run: |
+          python - <<'PY' >> "$GITHUB_ENV"
+          import requests
+          version = requests.get('http://127.0.0.1:8001/version', timeout=5).json()['model_version']
+          print(f'MODEL_VERSION={version}')
+          PY
+      - name: Start incident application and local provider
+        run: docker compose --profile test up -d --build control monitor ui provider-stub prometheus alertmanager tempo grafana keycloak
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+      - name: Install browser test dependencies
+        run: npm ci --prefix ui --no-audit --no-fund && npm exec --prefix ui -- playwright install --with-deps chromium
+      - name: Verify browser incident lifecycle
+        run: npm run test:e2e --prefix ui
       - name: Stop services
         if: always()
-        run: docker compose --profile serving down --remove-orphans
+        run: docker compose --profile test down --remove-orphans

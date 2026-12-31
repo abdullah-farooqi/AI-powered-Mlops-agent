@@ -1,6 +1,7 @@
 """Registry and quality-gate operations shared by the DAG and local checks."""
 
 from datetime import datetime, timezone
+import math
 
 from mlflow.tracking import MlflowClient
 
@@ -13,10 +14,19 @@ def evaluate_run(run_id: str, tracking_uri: str) -> dict:
         raise RuntimeError(f"Failed retrieving MLflow metrics for run '{run_id}': {exc}") from exc
     if not metrics:
         raise ValueError(f"Run '{run_id}' contains no logged metrics.")
-    return {"f1_score": float(metrics.get("f1_score", 0.0)), "accuracy": float(metrics.get("accuracy", 0.0))}
+    required = ("f1_score", "accuracy")
+    if any(name not in metrics for name in required):
+        raise ValueError(f"Run '{run_id}' is missing required quality metrics.")
+    scores = {name: float(metrics[name]) for name in required}
+    if any(not math.isfinite(value) or not 0 <= value <= 1 for value in scores.values()):
+        raise ValueError(f"Run '{run_id}' has invalid quality metrics.")
+    return scores
 
 
 def enforce_quality(f1: float, minimum: float = 0.75) -> None:
+    if (any(isinstance(value, bool) or not isinstance(value, (int, float)) for value in (f1, minimum))
+            or not all(math.isfinite(value) and 0 <= value <= 1 for value in (f1, minimum))):
+        raise ValueError("Quality scores and thresholds must be finite numbers between 0 and 1.")
     if f1 < minimum:
         raise ValueError(
             f"Quality Gate Failed! Model F1 score ({f1:.4f}) is below minimum threshold ({minimum}). "

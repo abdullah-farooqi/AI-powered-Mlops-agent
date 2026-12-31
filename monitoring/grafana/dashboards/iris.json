@@ -1,0 +1,10 @@
+{
+  "title": "Iris inference",
+  "uid": "iris-inference",
+  "schemaVersion": 40,
+  "version": 1,
+  "panels": [
+    { "id": 1, "type": "timeseries", "title": "Requests per second", "gridPos": { "h": 8, "w": 12, "x": 0, "y": 0 }, "targets": [{ "expr": "sum by (result) (rate(inference_requests_total[5m]))", "refId": "A" }] },
+    { "id": 2, "type": "timeseries", "title": "Inference p95 latency", "gridPos": { "h": 8, "w": 12, "x": 12, "y": 0 }, "targets": [{ "expr": "histogram_quantile(0.95, sum(rate(inference_duration_seconds_bucket[5m])) by (le))", "refId": "A" }] }
+  ]
+}

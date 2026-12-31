@@ -17,3 +17,6 @@ build/
 *.egg-info/
 .env
 training/model.joblib
+ui/node_modules/
+ui/dist/
+reports/

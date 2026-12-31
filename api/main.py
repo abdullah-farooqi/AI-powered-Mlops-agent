@@ -1,36 +1,52 @@
 import os
+import time
+import uuid
 import pandas as pd
 import mlflow.sklearn
 from contextlib import asynccontextmanager
-from fastapi import FastAPI, HTTPException, status
+from fastapi import FastAPI, HTTPException, Request, status
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import PlainTextResponse
+from opentelemetry import trace
 from pydantic import BaseModel, Field, confloat, field_validator
 from typing import List, Optional
+from api import metrics
+from api.storage import PredictionStore
+from api.tracing import configure
 
 MODEL = None
 APP_READY = False
 LOADED_VERSION = None
+STORE = None
+tracer = trace.get_tracer("mlops.inference")
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Modern FastAPI lifespan context manager for startup and shutdown."""
-    global MODEL, APP_READY, LOADED_VERSION
+    global MODEL, APP_READY, LOADED_VERSION, STORE
     version = os.getenv("MODEL_VERSION", "")
     name = os.getenv("MODEL_NAME", "iris_classifier")
     MODEL, APP_READY, LOADED_VERSION = None, False, None
+    STORE = None
+    configure("mlops-inference")
     try:
         if not version.isdecimal() or not name.replace("_", "").isalnum():
             raise ValueError("MODEL_VERSION must be numeric and MODEL_NAME must be an identifier")
         MODEL = mlflow.sklearn.load_model(f"models:/{name}/{version}")
+        if os.getenv("DATABASE_URL"):
+            STORE = PredictionStore(os.environ["DATABASE_URL"])
         LOADED_VERSION = version
         APP_READY = True
         print(f"Loaded registered model {name} version {version}")
-    except Exception as exc:
-        print(f"Model startup failed: {exc}")
+    except Exception:
+        print("Model or prediction store startup failed")
     yield
     MODEL = None
     APP_READY = False
     LOADED_VERSION = None
+    STORE = None
 
 
 app = FastAPI(
@@ -56,10 +72,23 @@ class PredictionRequest(BaseModel):
 
 
 class PredictionResponse(BaseModel):
+    prediction_id: str
     prediction: int
     probabilities: Optional[List[float]] = None
     model_version: str
     app_version: str
+
+
+@app.exception_handler(RequestValidationError)
+async def record_invalid_input(request: Request, exc: RequestValidationError):
+    if request.url.path == "/predict":
+        metrics.observe("invalid")
+    return await request_validation_exception_handler(request, exc)
+
+
+@app.get("/metrics", response_class=PlainTextResponse, tags=["Monitoring"])
+def prometheus_metrics():
+    return PlainTextResponse(metrics.render(APP_READY), media_type="text/plain; version=0.0.4; charset=utf-8")
 
 
 @app.get("/health", status_code=status.HTTP_200_OK, tags=["Probes"])
@@ -93,7 +122,9 @@ def get_version():
 @app.post("/predict", response_model=PredictionResponse, tags=["Inference"])
 def predict(request: PredictionRequest):
     """Generates inference predictions from feature input."""
+    start = time.monotonic()
     if not APP_READY or MODEL is None:
+        metrics.observe("unavailable")
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Registered model version is not loaded.",
@@ -104,12 +135,22 @@ def predict(request: PredictionRequest):
     )
 
     try:
-        pred = int(MODEL.predict(features)[0])
-        probs = MODEL.predict_proba(features)[0].tolist() if hasattr(MODEL, "predict_proba") else None
-    except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=f"Inference error: {str(e)}")
+        with tracer.start_as_current_span("inference.predict") as span:
+            span.set_attribute("model.version", LOADED_VERSION)
+            pred = int(MODEL.predict(features)[0])
+            probs = MODEL.predict_proba(features)[0].tolist() if hasattr(MODEL, "predict_proba") else None
+            prediction_id = str(uuid.uuid4())
+            if STORE is not None:
+                STORE.record(prediction_id, LOADED_VERSION, pred, request.features)
+    except Exception:
+        metrics.observe("error", time.monotonic() - start)
+        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                            detail="Inference or prediction recording failed")
+
+    metrics.observe("success", time.monotonic() - start)
 
     return PredictionResponse(
+        prediction_id=prediction_id,
         prediction=pred,
         probabilities=probs,
         model_version=LOADED_VERSION,

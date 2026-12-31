@@ -41,8 +41,8 @@ services:
       - AIRFLOW__API__AUTH_BACKENDS=airflow.api.auth.backend.basic_auth
       - _AIRFLOW_DB_MIGRATE=true
       - _AIRFLOW_WWW_USER_CREATE=true
-      - _AIRFLOW_WWW_USER_USERNAME=admin
-      - _AIRFLOW_WWW_USER_PASSWORD=admin
+      - _AIRFLOW_WWW_USER_USERNAME=${AIRFLOW_USER:-admin}
+      - _AIRFLOW_WWW_USER_PASSWORD=${AIRFLOW_PASSWORD:?Set AIRFLOW_PASSWORD}
       - _PIP_ADDITIONAL_REQUIREMENTS=mlflow==2.18.0 scikit-learn==1.5.2 pandas==2.2.3 protobuf<5.0.0
       - MLFLOW_TRACKING_URI=http://mlflow:5000
     volumes:
@@ -63,13 +63,179 @@ services:
       start_period: 5m
 
   api:
-    profiles: ["serving"]
     build: .
     ports:
-      - "${API_PORT:-8001}:8000"
+      - "127.0.0.1:${API_PORT:-8001}:8000"
     environment:
       - MLFLOW_TRACKING_URI=http://mlflow:5000
       - MODEL_NAME=iris_classifier
       - MODEL_VERSION=${MODEL_VERSION:-0}
+      - DATABASE_URL=postgresql+psycopg://mlops:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/mlops
+      - FEATURE_SAMPLE_RATE=${FEATURE_SAMPLE_RATE:-0.1}
+      - PREDICTION_RETENTION_DAYS=${PREDICTION_RETENTION_DAYS:-30}
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://tempo:4318
     depends_on:
-      - mlflow
+      postgres:
+        condition: service_healthy
+      mlflow:
+        condition: service_started
+
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: mlops
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      POSTGRES_DB: mlops
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+      - ./keycloak/init.sql:/docker-entrypoint-initdb.d/keycloak.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U mlops -d mlops"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.4
+    command: start-dev --import-realm
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8081:8080"
+    environment:
+      KC_DB: postgres
+      KC_DB_URL: jdbc:postgresql://postgres:5432/keycloak
+      KC_DB_USERNAME: mlops
+      KC_DB_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}
+      KC_HOSTNAME: http://localhost:8081
+      KC_BOOTSTRAP_ADMIN_USERNAME: ${KEYCLOAK_ADMIN_USER:?Set KEYCLOAK_ADMIN_USER}
+      KC_BOOTSTRAP_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?Set KEYCLOAK_ADMIN_PASSWORD}
+    volumes:
+      - ./keycloak/mlops-realm.json:/opt/keycloak/data/import/mlops-realm.json:ro
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  control:
+    build:
+      context: .
+      dockerfile: control/Dockerfile
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:8002:8002"
+    environment:
+      DATABASE_URL: postgresql+psycopg://mlops:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/mlops
+      LANGGRAPH_DATABASE_URL: postgresql://mlops:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/mlops
+      KEY_ENCRYPTION_KEY: ${KEY_ENCRYPTION_KEY:?Set KEY_ENCRYPTION_KEY}
+      OIDC_ISSUER: http://localhost:8081/realms/mlops
+      OIDC_JWKS_URL: http://keycloak:8080/realms/mlops/protocol/openid-connect/certs
+      OIDC_AUDIENCE: mlops-control
+      UI_ORIGIN: http://localhost:5173
+      INFERENCE_URL: http://api:8000
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      AIRFLOW_BASE_URL: http://airflow:8080
+      AIRFLOW_USERNAME: ${AIRFLOW_USER:-admin}
+      AIRFLOW_PASSWORD: ${AIRFLOW_PASSWORD:?Set AIRFLOW_PASSWORD}
+      POD_MLFLOW_TRACKING_URI: ${POD_MLFLOW_TRACKING_URI:-http://mlflow:5000}
+      K8S_INFERENCE_URL: ${K8S_INFERENCE_URL:-http://api:8000}
+      REPORT_DIR: /reports
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://tempo:4318
+      OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
+    volumes:
+      - ./data:/app/data:ro
+      - ./.dvc:/app/.dvc:ro
+      - ./.git:/app/.git:ro
+      - ./dvc.yaml:/app/dvc.yaml:ro
+      - reports:/reports
+    depends_on:
+      postgres:
+        condition: service_healthy
+      keycloak:
+        condition: service_started
+
+  monitor:
+    build:
+      context: .
+      dockerfile: control/Dockerfile
+    command: python -m control.monitor
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql+psycopg://mlops:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/mlops
+      INFERENCE_URL: http://api:8000
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      ALERTMANAGER_URL: http://alertmanager:9093
+      REPORT_DIR: /reports
+      DRIFT_MIN_SAMPLES: ${DRIFT_MIN_SAMPLES:-30}
+      MONITOR_INTERVAL_SECONDS: ${MONITOR_INTERVAL_SECONDS:-300}
+      PREDICTION_RETENTION_DAYS: ${PREDICTION_RETENTION_DAYS:-30}
+    volumes:
+      - reports:/reports
+    depends_on:
+      postgres:
+        condition: service_healthy
+      api:
+        condition: service_started
+
+  provider-stub:
+    profiles: ["test"]
+    build:
+      context: .
+      dockerfile: control/Dockerfile
+    command: uvicorn control.provider_stub:app --host 0.0.0.0 --port 8003
+
+  ui:
+    build:
+      context: .
+      dockerfile: ui/Dockerfile
+    ports:
+      - "127.0.0.1:5173:80"
+    depends_on:
+      - control
+
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    ports:
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - ./monitoring/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./monitoring/rules.yml:/etc/prometheus/rules.yml:ro
+      - prometheus_data:/prometheus
+    depends_on:
+      - api
+      - alertmanager
+
+  alertmanager:
+    image: prom/alertmanager:v0.29.0
+    ports:
+      - "127.0.0.1:9093:9093"
+    volumes:
+      - ./monitoring/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+
+  tempo:
+    image: grafana/tempo:2.9.0
+    command: ["-config.file=/etc/tempo.yml"]
+    volumes:
+      - ./monitoring/tempo.yml:/etc/tempo.yml:ro
+      - tempo_data:/var/tempo
+
+  grafana:
+    image: grafana/grafana:13.4.1
+    ports:
+      - "127.0.0.1:3000:3000"
+    environment:
+      GF_SECURITY_ADMIN_USER: ${GRAFANA_ADMIN_USER:?Set GRAFANA_ADMIN_USER}
+      GF_SECURITY_ADMIN_PASSWORD: ${GRAFANA_ADMIN_PASSWORD:?Set GRAFANA_ADMIN_PASSWORD}
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./monitoring/grafana/dashboards:/var/lib/grafana/dashboards:ro
+      - grafana_data:/var/lib/grafana
+    depends_on:
+      - prometheus
+      - tempo
+
+volumes:
+  postgres_data:
+  prometheus_data:
+  grafana_data:
+  tempo_data:
+  reports:

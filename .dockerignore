@@ -9,3 +9,5 @@ mlartifacts
 *.joblib
 tests
 screenshots
+ui/node_modules
+ui/dist

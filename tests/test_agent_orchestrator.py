@@ -1,4 +1,26 @@
 from agent.orchestrator import MLOpsAgentOrchestrator
+from agent.schemas import ToolExecutionResult
+import math
+
+
+def test_missing_evidence_never_claims_healthy():
+    agent = MLOpsAgentOrchestrator()
+
+    def result(name, data=None, status="success"):
+        return ToolExecutionResult(tool_name=name, status=status, data=data,
+                                   duration_seconds=0, request_id="test")
+
+    common = dict(
+        mlflow_result=result("mlflow", {"best_metric_value": math.nan}),
+        dvc_ver_result=result("dvc_version", {"dvc_md5_hash": "hash"}),
+        k8s_result=result("k8s", {"pods": []}),
+        airflow_result=result("airflow", {"state": "no_runs_recorded"}),
+        dvc_diff_result=result("dvc_status", {"data_has_changed": False}),
+    )
+    assert agent.evaluate_retraining_evidence(**common)["decision"] == "UNKNOWN / INCONCLUSIVE"
+    common["mlflow_result"] = result("mlflow", {"best_metric_value": 0.9})
+    common["k8s_result"] = result("k8s", {"pods": [{"phase": "Running", "ready": True}]})
+    assert agent.evaluate_retraining_evidence(**common)["decision"] == "UNKNOWN / INCONCLUSIVE"
 
 
 def test_mandatory_multi_tool_integration_scenario(mocker):
@@ -34,7 +56,7 @@ def test_mandatory_multi_tool_integration_scenario(mocker):
         "agent.tools.airflow_tools.airflow_get_dag_run_status", return_value={"status": "success", "state": "success"}
     )
     mocker.patch(
-        "agent.tools.dvc_tools.dvc_detect_changes", return_value={"status": "success", "data_has_changed": False}
+        "agent.tools.dvc_tools.dvc_check_tracked_changes", return_value={"status": "success", "data_has_changed": False}
     )
 
     agent = MLOpsAgentOrchestrator()
@@ -47,7 +69,7 @@ def test_mandatory_multi_tool_integration_scenario(mocker):
     assert len(resp.tool_results) >= 4
     assert any("exp_run_99" in fact for fact in resp.known_facts)
     assert any("data-v2" in fact for fact in resp.known_facts)
-    assert "NO RETRAINING NECESSARY" in resp.final_narrative
+    assert "UNKNOWN / INCONCLUSIVE" in resp.final_narrative
     assert "Retraining is not triggered automatically" in resp.final_narrative
 
 

@@ -14,7 +14,7 @@ class ToolExecutionResult(BaseModel):
 
 
 class RetrainingEvidence(BaseModel):
-    has_data_drift: bool = False
+    has_tracked_dataset_change: bool = False
     quality_gate_passed: bool = False
     model_degraded: bool = False
     active_pods_healthy: bool = False
@@ -59,8 +59,8 @@ TOOL_SCHEMAS = [
         },
     },
     {
-        "name": "dvc_detect_changes",
-        "description": "Runs DVC status to verify whether dataset has modified or drifted.",
+        "name": "dvc_check_tracked_changes",
+        "description": "Runs DVC status to check tracked dataset files; does not measure live drift.",
         "parameters": {"type": "object", "properties": {}, "required": []},
     },
     {

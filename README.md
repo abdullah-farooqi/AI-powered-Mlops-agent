@@ -1,6 +1,6 @@
 # AI-powered MLOps Agent
 
-A Production-Ready AI Agent for MLOps and Machine Learning Infrastructure Automation integrating DVC, MLflow, Apache Airflow, and Kubernetes.
+A self-hosted Iris MLOps incident assistant integrating DVC, MLflow, Apache Airflow, and Kubernetes.
 
 ---
 
@@ -157,12 +157,49 @@ For a local HTTP check without Kubernetes, start the Compose API with the candid
 version shown by the Airflow promotion task:
 
 ```bash
-MODEL_VERSION=3 docker compose --profile serving up -d --build api
+MODEL_VERSION=3 docker compose up -d --build api
 curl -f http://localhost:8001/ready
 curl -f http://localhost:8001/version
 curl -f http://localhost:8001/predict -H 'Content-Type: application/json' \
   -d '{"features":[5.1,3.5,1.4,0.2]}'
 ```
+
+### Team incident application
+
+Copy `.env.example` to `.env`, set unique values for the required passwords and
+`KEY_ENCRYPTION_KEY`, then start the stack with `docker compose up -d --build`.
+The UI is at `http://localhost:5173`, Keycloak at `http://localhost:8081`, the
+control API at `http://localhost:8002`, and Grafana at `http://localhost:3000`.
+These Compose ports bind to localhost. Put TLS and access control in front of
+them before exposing the service to a team network.
+
+The administrator creates named users in the `mlops` Keycloak realm and grants
+`viewer`, `operator`, or `admin`. A viewer can inspect incidents and save their
+own OpenAI, Gemini, or Anthropic key. An operator can submit delayed labels and
+approve an exact proposed action. The imported Keycloak client uses PKCE and
+the control API validates the token issuer, audience, signature, and role.
+
+Prometheus scrapes `/metrics`; Alertmanager groups rules, and the monitor polls
+active alerts into incidents. The monitor compares sampled inputs with the
+reference artifact logged by the matching MLflow training run. It stores
+Evidently report summaries in PostgreSQL and report files in the `reports`
+volume. A new model version trained before this change has no reference artifact;
+run training again to enable drift checks for it. Missing samples or stale
+telemetry show an explicit non-healthy status.
+
+Kubernetes access is configured by the administrator. Mount a read-only
+Kubernetes credential into the control container at `/home/mlops/.kube/config`
+with a Compose override, restricted to the `mlops-app` namespace and the
+`mlops-prediction-deployment`. An AI key provides diagnostic text only; it does
+not grant Airflow or Kubernetes access. The UI shows the evidence sent to the
+provider before diagnosis. The workflow records an immutable action proposal,
+requires a named operator to approve its digest, and then checks the outcome.
+Approvals are single-use. If execution stops after approval, the incident is
+marked unknown for manual inspection rather than replaying the mutation.
+
+To connect a second model later, add its reference artifact at training time,
+configure a serving endpoint and target allowlist, and extend the monitor's
+model identifier and feature schema. The current release is scoped to Iris.
 
 Replace `3` with the version from your own run. The Compose API uses MLflow at
 `http://mlflow:5000` inside the Compose network.
@@ -252,7 +289,7 @@ pytest -v --cov=agent --cov=api --cov=training tests/ api/
 
 ## 🛡️ Safety & Reliability Principles
 
-1. **Zero Hallucination Guard**: The agent never fabricates deployment statuses, metric values, or DAG outcomes. If external infrastructure is offline, the agent explicitly marks the state as `UNKNOWN / INCONCLUSIVE` and lists the unavailable dependencies.
-2. **Retraining Guardrails**: Retraining is never initiated automatically from casual user queries. It requires empirical justification (data drift, pipeline quality gate failure, or metric degradation) plus explicit human confirmation (`confirmed=True`).
+1. **Evidence Guard**: If required infrastructure is offline or returns incomplete evidence, the agent marks the retraining decision `UNKNOWN / INCONCLUSIVE` and lists the unavailable dependencies.
+2. **Retraining Guardrails**: Retraining is never initiated automatically from casual user queries. DVC reports tracked dataset file changes, not live drift. A pipeline failure or recorded metric degradation also warrants investigation. State-changing tools require explicit human confirmation (`confirmed=True`).
 3. **Namespace Isolation**: All Kubernetes inspection and mutation tools strictly validate operations against the authorized `mlops-app` namespace, blocking unauthorized cluster-wide actions.
 4. **Structured Redaction**: Sensitive tokens, passwords, and private connection strings are scrubbed before reaching agent logs.

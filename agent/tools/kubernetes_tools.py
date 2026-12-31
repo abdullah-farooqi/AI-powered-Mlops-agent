@@ -5,6 +5,7 @@ from kubernetes import client, config
 
 ALLOWED_NAMESPACE = os.getenv("ALLOWED_NAMESPACE", "mlops-app")
 ALLOWED_ACTIONS = {"restart", "scale"}
+ALLOWED_DEPLOYMENT = "mlops-prediction-deployment"
 
 
 def _get_k8s_clients():
@@ -277,6 +278,8 @@ def k8s_execute_cluster_action(
     ns_error = _check_namespace(namespace)
     if ns_error:
         return ns_error
+    if deployment_name != ALLOWED_DEPLOYMENT:
+        return {"status": "denied", "error": "Deployment is outside the approved target."}
 
     action_lower = action.lower()
     if action_lower not in ALLOWED_ACTIONS:
@@ -284,6 +287,9 @@ def k8s_execute_cluster_action(
             "status": "denied",
             "error": f"Unauthorized action '{action}'. Permitted cluster actions: {ALLOWED_ACTIONS}",
         }
+    if action_lower == "scale" and (isinstance(replicas, bool) or replicas is not None
+                                    and (not isinstance(replicas, int) or not 1 <= replicas <= 10)):
+        return {"status": "denied", "error": "Replicas must be an integer between 1 and 10."}
 
     if not confirmed:
         return {

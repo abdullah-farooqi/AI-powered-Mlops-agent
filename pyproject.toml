@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "mlops-ai-agent"
 version = "1.0.0"
-description = "Production-Ready MLOps AI Agent integrating DVC, MLflow, Airflow, and Kubernetes"
+description = "Self-hosted Iris MLOps incident assistant integrating DVC, MLflow, Airflow, and Kubernetes"
 authors = [{ name = "Abdullah Ahmad", email = "i233006@isb.nu.edu.pk" }]
 requires-python = ">=3.10"
 readme = "README.md"

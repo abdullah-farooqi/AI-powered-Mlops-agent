@@ -1,5 +1,6 @@
 import time
 import logging
+import json
 from agent.orchestrator import MLOpsAgentOrchestrator, SecretRedactionFilter
 from agent.tools.mlflow_tools import mlflow_get_best_run
 
@@ -84,3 +85,33 @@ def test_structured_logging_secret_redaction():
     filter_obj.filter(record)
     assert "my_super_secret_password" not in record.msg
     assert "[REDACTED]" in record.msg
+
+
+def test_logging_preserves_json_with_quotes_and_redacts_url_key():
+    from agent.orchestrator import JSONFormatter
+    record = logging.LogRecord("test", logging.INFO, "", 0,
+                               'request "failed" https://provider.test?key=private123', (), None)
+    SecretRedactionFilter().filter(record)
+    message = json.loads(JSONFormatter().format(record))["message"]
+    assert 'request "failed"' in message
+    assert "private123" not in message
+
+
+def test_configured_provider_failure_is_explicit(monkeypatch):
+    monkeypatch.setenv("OPENAI_API_KEY", "local-test-secret")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.setattr("control.providers.make_model", lambda *args, **kwargs: (_ for _ in ()).throw(OSError()))
+    result = MLOpsAgentOrchestrator().process_query("Show the current model")
+    assert "OpenAI provider failed" in result.final_narrative
+    assert result.tool_results == []
+
+
+def test_langchain_provider_selects_bounded_tool(monkeypatch, mocker):
+    monkeypatch.setenv("OPENAI_API_KEY", "local-test-secret")
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    model = mocker.Mock()
+    model.bind_tools.return_value.invoke.return_value.tool_calls = [
+        {"name": "dvc_check_tracked_changes", "args": {}}]
+    mocker.patch("control.providers.make_model", return_value=model)
+    result = MLOpsAgentOrchestrator()._call_llm_tool_loop("Check tracked data")
+    assert result == [{"name": "dvc_check_tracked_changes", "args": {}}]

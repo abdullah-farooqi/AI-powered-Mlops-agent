@@ -7,7 +7,7 @@
 
 ## 1. Executive Summary & System Architecture
 
-The **MLOps AI Agent** is a production-grade system designed to automate the operational duties of a machine learning engineer across four foundational layers:
+The **MLOps assistant** supports operational investigations for the included Iris system across four foundational layers:
 1. **Dataset Management & Provenance Layer (DVC & Git)**: Guarantees reproducible dataset versioning, MD5 checksum integrity, and historical provenance tracking linked to Git commits and version tags (`data-v1`, `data-v2`).
 2. **Experiment Intelligence Layer (MLflow)**: Queries the MLflow Tracking Server and Model Registry via the official Python `MlflowClient` API to evaluate metrics, compare hyperparameter runs, and recommend production candidates.
 3. **Pipeline Orchestration Layer (Apache Airflow)**: Manages a modern multi-stage training pipeline (validation $\rightarrow$ preprocessing $\rightarrow$ training $\rightarrow$ evaluation $\rightarrow$ quality gate $\rightarrow$ promotion) with retry logic, XCom metric passing, and promotion blocking.
@@ -18,7 +18,7 @@ flowchart TD
     User([User Request / CLI]) --> Orchestrator[MLOps Agent Orchestrator]
 
     subgraph LLM_Reasoning [LLM Tool Calling & Function Execution Loop]
-        Orchestrator --> FunctionLoop{Tool Calling Loop: OpenAI / Anthropic / Built-in}
+        Orchestrator --> FunctionLoop{Tool Calling Loop: OpenAI / Gemini / Anthropic / Built-in}
         FunctionLoop -->|Selects Tools| ToolRouter[Dynamic Tool Dispatch Registry]
     end
 
@@ -44,7 +44,7 @@ flowchart TD
         K8s_Tools --> K8s_Cluster[(Kubernetes Cluster: Namespace mlops-app)]
     end
 
-    subgraph Synthesis [Evidence-Based Correlation & Zero Hallucination]
+    subgraph Synthesis [Evidence-Based Correlation]
         ExecLayer --> Collector[Evidence Aggregator]
         Collector --> Facts[Known Facts - Empirical Proof]
         Collector --> Warnings[Uncertainties & Offline Service Alerts]
@@ -63,7 +63,7 @@ Every tool operates under the **Principle of Least Privilege**:
 |---|---|---|---|
 | **DVC** | `dvc_list_tracked_data` | Directory AST inspection | **Read-Only**: Scans repository for `.dvc` files and `dvc.yaml`. |
 | **DVC** | `dvc_get_dataset_version` | Git log / MLflow tag reader | **Read-Only**: Retrieves authentic Git commit and recorded DVC MD5. |
-| **DVC** | `dvc_detect_changes` | Subprocess `dvc status` | **Read-Only**: Detects modified data. Strict argument whitelist (`shlex`). |
+| **DVC** | `dvc_check_tracked_changes` | Subprocess `dvc status` | **Read-Only**: Detects modified tracked data. Strict argument whitelist (`shlex`). |
 | **DVC** | `dvc_compare_versions` | `git show <ref>:<file>.dvc` | **Read-Only**: Compares MD5 checksums across two Git refs/tags. |
 | **DVC** | `dvc_explain_reproduction` | Guidance generator | **Read-Only**: Outputs exact checkout syntax (`git checkout <tag> && dvc checkout`). |
 | **MLflow** | `mlflow_list_experiments_and_runs` | `MlflowClient.search_runs` | **Read-Only**: Queries active runs and parameters. |
@@ -215,9 +215,9 @@ Every tool operates under the **Principle of Least Privilege**:
 2. `dvc_get_dataset_version` $\rightarrow$ extracts DVC MD5 `4224576f` and Git commit `dee9dc2b`.
 3. `k8s_list_pods_and_deployments` $\rightarrow$ inspects namespace `mlops-app` (2/2 Pods Ready and Running).
 4. `airflow_get_dag_run_status` $\rightarrow$ inspects latest pipeline state (`success`).
-5. `dvc_detect_changes` $\rightarrow$ checks if local raw data has drifted relative to DVC index.
+5. `dvc_check_tracked_changes` $\rightarrow$ checks whether tracked local data changed relative to the DVC index; this is not live drift.
 6. `evaluate_retraining_evidence` $\rightarrow$ evaluates empirical criteria:
-   - Has data drifted? No.
+   - Has the tracked dataset changed? No.
    - Did quality gate fail? No.
    - Is candidate F1 degraded? No ($1.0000 \ge 0.75$).
    - Are live pods healthy? Yes.
@@ -227,8 +227,8 @@ Every tool operates under the **Principle of Least Privilege**:
 > - **Candidate Model:** Run ID `10997836` (F1: `1.0000`, Accuracy: `1.0000`)
 > - **Dataset Provenance:** DVC Version `data-v2` (MD5: `4224576f0267bf88902f87f0f6200967`, 150 rows)
 > - **Deployment Health:** 2/2 Pods Running and Ready in namespace `mlops-app`
-> - **Retraining Decision:** **NO RETRAINING NECESSARY**
-> - **Reasoning:** Verified facts: Dataset is clean and matches DVC index, candidate model achieves top F1 score (1.0000 >= 0.75), and serving pods are ready.
+> - **Retraining Decision:** **UNKNOWN / INCONCLUSIVE**
+> - **Reasoning:** Dataset is unchanged in DVC, the best recorded model run meets the F1 threshold, and serving pods are ready. This CLI check has no live drift or labeled quality evidence.
 > - **Safety Enforcement:** Retraining is not triggered automatically from this request.
 
 ---

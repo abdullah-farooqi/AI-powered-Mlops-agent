@@ -58,6 +58,13 @@ def test_k8s_mutation_rejects_unauthorized_action():
     assert "Unauthorized action" in res["error"]
 
 
+def test_k8s_mutation_rejects_wrong_target_and_replica_count():
+    wrong_target = k8s_execute_cluster_action("restart", "mlops-app", "other-deployment", confirmed=True)
+    assert wrong_target["status"] == "denied"
+    bad_scale = k8s_execute_cluster_action("scale", "mlops-app", replicas=0, confirmed=True)
+    assert bad_scale["status"] == "denied"
+
+
 def test_k8s_read_tool_rejects_unauthorized_namespace():
     res = k8s_list_pods_and_deployments(namespace="kube-system")
     assert res["status"] == "denied"

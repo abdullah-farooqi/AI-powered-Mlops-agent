@@ -148,8 +148,8 @@ def dvc_get_dataset_version(dataset_path: str = "data/raw_data.csv", run_id: Opt
     }
 
 
-def dvc_detect_changes(target_file: str = "data/raw_data.csv.dvc") -> Dict[str, Any]:
-    """Task 1.3: Detect whether tracked data has changed. Returns explicit error if DVC fails."""
+def dvc_check_tracked_changes(target_file: str = "data/raw_data.csv.dvc") -> Dict[str, Any]:
+    """Check tracked file changes, not live prediction drift; return errors explicitly."""
     cmd = f"dvc status {target_file}" if os.path.exists(target_file) else "dvc status"
     res = _run_safe_command(cmd)
     if res.get("status") != "success":
@@ -162,6 +162,11 @@ def dvc_detect_changes(target_file: str = "data/raw_data.csv.dvc") -> Dict[str, 
         "data_has_changed": has_changes,
         "dvc_status_output": output if output else "Data is clean and matches DVC index.",
     }
+
+
+def dvc_detect_changes(target_file: str = "data/raw_data.csv.dvc") -> Dict[str, Any]:
+    """Compatibility alias for the tracked change check."""
+    return dvc_check_tracked_changes(target_file)
 
 
 def dvc_compare_versions(commit_a: str, commit_b: str, target_path: str = "data/raw_data.csv") -> Dict[str, Any]:

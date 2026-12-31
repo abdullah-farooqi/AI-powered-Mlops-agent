@@ -71,7 +71,8 @@ def _verify_api(base_url, version, deadline):
     raise TimeoutError(f"API did not verify model version {version}: {last_error}")
 
 
-def switch_model(action, tracking_uri, pod_tracking_uri, api_url, approved=False, timeout=120):
+def switch_model(action, tracking_uri, pod_tracking_uri, api_url, approved=False, timeout=120,
+                 expected_version=None):
     """Change the pinned version only after explicit approval and verify the served result."""
     if not approved:
         raise PermissionError("Deployment and rollback require --approve")
@@ -107,6 +108,8 @@ def switch_model(action, tracking_uri, pod_tracking_uri, api_url, approved=False
             raise RuntimeError(f"Previous model version is not ready: {previous.status}")
     if version == old_version and target_uri == old_uri:
         raise ValueError(f"Version {version} is already deployed")
+    if expected_version is not None and version != str(expected_version):
+        raise ValueError(f"Approved model version {expected_version} no longer matches target {version}")
 
     patched = _patch(apps, version, target_uri, old_version, old_uri)
     deadline = time.monotonic() + timeout

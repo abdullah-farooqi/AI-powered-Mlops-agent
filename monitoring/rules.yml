@@ -1,0 +1,23 @@
+groups:
+  - name: iris-serving
+    rules:
+      - alert: InferenceUnavailable
+        expr: up{job="inference"} == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations: { summary: "Inference metrics endpoint unavailable" }
+      - alert: ModelNotReady
+        expr: inference_model_ready == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations: { summary: "Pinned inference model or prediction store is unavailable" }
+      - alert: InferenceErrors
+        expr: sum(rate(inference_requests_total{result="error"}[5m])) > 0
+        for: 2m
+        labels: { severity: warning }
+        annotations: { summary: "Inference errors observed" }
+      - alert: InferenceLatency
+        expr: histogram_quantile(0.95, sum(rate(inference_duration_seconds_bucket[5m])) by (le)) > 1
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "Inference p95 latency exceeds one second" }

@@ -1,4 +1,5 @@
 from pathlib import Path
+import math
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 import asyncio
@@ -50,6 +51,24 @@ def test_training_promotion_and_serving_uses_exact_registry_version(registered_r
                     PredictionRequest.model_validate({"features": invalid})
 
     asyncio.run(exercise_api())
+
+
+@pytest.mark.parametrize("score", [math.nan, math.inf, -math.inf, -0.1, 1.1])
+def test_quality_gate_rejects_invalid_scores(score):
+    with pytest.raises(ValueError, match="finite numbers"):
+        enforce_quality(score)
+
+
+@pytest.mark.parametrize("metrics", [
+    {"accuracy": 0.8}, {"f1_score": 0.8},
+    {"f1_score": math.nan, "accuracy": 0.8},
+    {"f1_score": 0.8, "accuracy": 1.2},
+])
+def test_evaluate_run_rejects_missing_or_invalid_metrics(mocker, metrics):
+    registry = mocker.patch("training.lifecycle.MlflowClient")
+    registry.return_value.get_run.return_value.data.metrics = metrics
+    with pytest.raises(ValueError, match="quality metrics"):
+        evaluate_run("run", "file:///unused")
 
 
 def test_promotion_fails_if_registry_update_fails(registered_run, mocker):
@@ -116,6 +135,10 @@ def test_deploy_requires_approval_and_verifies_served_version(registered_run, mo
 
     with pytest.raises(PermissionError):
         switch_model("deploy", uri, "http://mlflow:5000", "http://api", approved=False)
+    assert not apps.patch_namespaced_deployment.called
+    with pytest.raises(ValueError, match="no longer matches"):
+        switch_model("deploy", uri, "http://mlflow:5000", "http://api",
+                     approved=True, expected_version="999")
     assert not apps.patch_namespaced_deployment.called
     result = switch_model("deploy", uri, "http://mlflow:5000", "http://api", approved=True)
     assert result["model_version"] == version

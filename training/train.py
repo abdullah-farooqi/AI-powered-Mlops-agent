@@ -145,6 +145,7 @@ def train_and_log(
         mlflow.set_tag("actual_data_hash", actual_data_md5)
         mlflow.set_tag("git_commit", provenance["git_commit"])
         mlflow.set_tag("dataset_rows", str(row_count))
+        mlflow.log_artifact(data_path, artifact_path="reference")
         mlflow.set_tag("pipeline_trigger", os.getenv("PIPELINE_TRIGGER", "manual_or_airflow"))
         if airflow_dag_run_id:
             mlflow.set_tag("airflow_dag_run_id", airflow_dag_run_id)

@@ -4,6 +4,8 @@ import time
 import uuid
 import json
 import logging
+import math
+from opentelemetry import trace
 from typing import Dict, Any, List, Callable
 
 from agent.schemas import ToolExecutionResult, AgentStructuredResponse, TOOL_SCHEMAS
@@ -20,6 +22,7 @@ class SecretRedactionFilter(logging.Filter):
             r'\1="[REDACTED]"',
         ),
         (re.compile(r"Bearer\s+[A-Za-z0-9\-\._~\+\/]+=*", re.IGNORECASE), "Bearer [REDACTED]"),
+        (re.compile(r"([?&](?:key|api_key|token)=)[^&\s]+", re.IGNORECASE), r"\1[REDACTED]"),
     ]
 
     def filter(self, record):
@@ -34,13 +37,24 @@ class SecretRedactionFilter(logging.Filter):
 logger = logging.getLogger("MLOpsAgent")
 logger.setLevel(logging.INFO)
 handler = logging.StreamHandler()
-formatter = logging.Formatter(
-    '{"timestamp": "%(asctime)s", "level": "%(levelname)s", "logger": "%(name)s", "message": "%(message)s"}'
-)
+
+
+class JSONFormatter(logging.Formatter):
+    def format(self, record):
+        return json.dumps({
+            "timestamp": self.formatTime(record),
+            "level": record.levelname,
+            "logger": record.name,
+            "message": record.getMessage(),
+        })
+
+
+formatter = JSONFormatter()
 handler.setFormatter(formatter)
 handler.addFilter(SecretRedactionFilter())
 logger.handlers = [handler]
 logger.propagate = False
+tracer = trace.get_tracer("mlops.agent.tools")
 
 
 # -------------------------------------------------------------
@@ -48,9 +62,8 @@ logger.propagate = False
 # -------------------------------------------------------------
 class MockLLMProvider:
     """
-    Intelligent Tool-Calling Simulator for offline grading, CI, and test execution.
-    Dynamically maps natural language queries to ANY of the 22 registered tools
-    based on TOOL_SCHEMAS and extracts appropriate parameters.
+    Deterministic tool selector for offline CLI runs and tests.
+    Maps a limited set of query phrases to known tools.
     """
 
     def select_tools(self, query: str, conversation_history: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
@@ -64,7 +77,7 @@ class MockLLMProvider:
                 {"name": "dvc_get_dataset_version", "args": {"dataset_path": "data/raw_data.csv"}},
                 {"name": "k8s_list_pods_and_deployments", "args": {"namespace": "mlops-app"}},
                 {"name": "airflow_get_dag_run_status", "args": {"dag_id": "ml_training_pipeline"}},
-                {"name": "dvc_detect_changes", "args": {}},
+                {"name": "dvc_check_tracked_changes", "args": {}},
             ]
 
         # 2. Airflow Specific Queries
@@ -100,8 +113,8 @@ class MockLLMProvider:
         if "tracked data" in q or "list tracked" in q or "dvc files" in q or "dvc list" in q:
             return [{"name": "dvc_list_tracked_data", "args": {}}]
 
-        if "data change" in q or "data drift" in q or "dvc status" in q or "dataset modified" in q:
-            return [{"name": "dvc_detect_changes", "args": {}}]
+        if "data change" in q or "dvc status" in q or "dataset modified" in q:
+            return [{"name": "dvc_check_tracked_changes", "args": {}}]
 
         if "version" in q and ("dataset" in q or "data" in q or "dvc" in q or "commit" in q):
             return [{"name": "dvc_get_dataset_version", "args": {"dataset_path": "data/raw_data.csv"}}]
@@ -164,7 +177,7 @@ class MockLLMProvider:
 
         # Fallback default: General operational health check
         return [
-            {"name": "dvc_detect_changes", "args": {}},
+            {"name": "dvc_check_tracked_changes", "args": {}},
             {"name": "mlflow_get_best_run", "args": {"metric_name": "f1_score"}},
             {"name": "k8s_list_pods_and_deployments", "args": {"namespace": "mlops-app"}},
             {"name": "airflow_get_dag_run_status", "args": {"dag_id": "ml_training_pipeline"}},
@@ -181,6 +194,7 @@ class MLOpsAgentOrchestrator:
             # Task 1: DVC Tools
             "dvc_list_tracked_data": lambda **kw: dvc_tools.dvc_list_tracked_data(**kw),
             "dvc_get_dataset_version": lambda **kw: dvc_tools.dvc_get_dataset_version(**kw),
+            "dvc_check_tracked_changes": lambda **kw: dvc_tools.dvc_check_tracked_changes(**kw),
             "dvc_detect_changes": lambda **kw: dvc_tools.dvc_detect_changes(**kw),
             "dvc_compare_versions": lambda **kw: dvc_tools.dvc_compare_versions(**kw),
             "dvc_explain_reproduction": lambda **kw: dvc_tools.dvc_explain_reproduction(**kw),
@@ -226,10 +240,16 @@ class MLOpsAgentOrchestrator:
 
         try:
             fn = self.tool_registry[tool_name]
-            result = fn(**args)
+            with tracer.start_as_current_span("agent.tool") as span:
+                span.set_attribute("tool.name", tool_name)
+                result = fn(**args)
+                span.set_attribute("tool.status", result.get("status", "success"))
             duration = round(time.time() - start_time, 4)
             status_val = result.get("status", "success")
             err_msg = result.get("error")
+            if err_msg:
+                for pattern, replacement in SecretRedactionFilter.REDACT_PATTERNS:
+                    err_msg = pattern.sub(replacement, str(err_msg))
 
             logger.info(f"req_id={request_id} tool={tool_name} status={status_val} duration={duration}s")
             return ToolExecutionResult(
@@ -242,9 +262,11 @@ class MLOpsAgentOrchestrator:
             )
         except Exception as e:
             duration = round(time.time() - start_time, 4)
-            logger.error(f"req_id={request_id} tool={tool_name} status=error exception='{str(e)}'")
+            logger.error("req_id=%s tool=%s status=error exception_type=%s",
+                         request_id, tool_name, type(e).__name__)
             return ToolExecutionResult(
-                tool_name=tool_name, status="error", error=str(e), duration_seconds=duration, request_id=request_id
+                tool_name=tool_name, status="error", error=f"{type(e).__name__} while executing tool",
+                duration_seconds=duration, request_id=request_id
             )
 
     def evaluate_retraining_evidence(
@@ -259,10 +281,10 @@ class MLOpsAgentOrchestrator:
         Evidence-Based Retraining Decision Engine:
         Evaluates factual operational evidence. Retraining is NEVER automatically initiated.
         Retraining is ONLY recommended when factual evidence warrants it:
-        - Detected DVC dataset drift.
+        - Detected DVC tracked dataset change.
         - Failed Airflow quality gate.
         - Confirmed model metric degradation.
-        If tools fail or are offline, returns INCONCLUSIVE (ZERO HALLUCINATIONS).
+        If evidence is missing, returns an unknown decision.
         """
         offline_services = []
         if mlflow_result.status != "success":
@@ -274,8 +296,9 @@ class MLOpsAgentOrchestrator:
         if dvc_diff_result.status != "success":
             offline_services.append("DVC Status")
 
-        # STRICT ZERO-HALLUCINATION GUARD:
-        if len(offline_services) >= 2:
+        if dvc_ver_result.status != "success":
+            offline_services.append("DVC Version")
+        if offline_services:
             return {
                 "decision": "UNKNOWN / INCONCLUSIVE",
                 "recommended_action": "Cannot determine retraining necessity due to offline services.",
@@ -285,23 +308,34 @@ class MLOpsAgentOrchestrator:
                 ),
             }
 
-        # Check for DVC Data Drift
-        has_data_drift = False
-        if dvc_diff_result.status == "success" and dvc_diff_result.data:
-            has_data_drift = dvc_diff_result.data.get("data_has_changed", False)
+        evidence = (mlflow_result.data, dvc_ver_result.data, k8s_result.data,
+                    airflow_result.data, dvc_diff_result.data)
+        if any(not item for item in evidence):
+            return {"decision": "UNKNOWN / INCONCLUSIVE",
+                    "recommended_action": "Collect missing operational evidence.",
+                    "reasoning": "One or more services returned no usable evidence."}
+        has_dataset_change = dvc_diff_result.data.get("data_has_changed")
+        state = airflow_result.data.get("state")
+        score = mlflow_result.data.get("best_metric_value")
+        pods = k8s_result.data.get("pods")
+        if (not isinstance(has_dataset_change, bool) or state in (None, "no_runs_recorded")
+                or not isinstance(score, (int, float)) or isinstance(score, bool)
+                or not math.isfinite(score) or not 0 <= score <= 1
+                or not isinstance(pods, list) or not pods):
+            return {"decision": "UNKNOWN / INCONCLUSIVE",
+                    "recommended_action": "Collect missing operational evidence.",
+                    "reasoning": "Dataset status, pipeline run, model score, or serving pods are unavailable."}
 
         # Check Airflow pipeline status
         failed_pipeline = False
         if airflow_result.status == "success" and airflow_result.data:
-            state = airflow_result.data.get("state")
             if state in ["failed", "upstream_failed"]:
                 failed_pipeline = True
 
         # Check model performance metrics from MLflow
         model_degraded = False
-        f1_score = 1.0
+        f1_score = score
         if mlflow_result.status == "success" and mlflow_result.data:
-            f1_score = mlflow_result.data.get("best_metric_value", 1.0)
             if f1_score is not None and f1_score < 0.75:
                 model_degraded = True
 
@@ -314,11 +348,11 @@ class MLOpsAgentOrchestrator:
                 k8s_degraded = True
 
         # Retraining Decision Rules
-        if has_data_drift:
+        if has_dataset_change:
             return {
                 "decision": "RECOMMEND RETRAINING",
                 "recommended_action": "Request human confirmation to trigger training DAG ('ml_training_pipeline').",
-                "reasoning": "Tracked DVC dataset has changed on disk. Retraining required on updated data.",
+                "reasoning": "Tracked DVC dataset changed on disk; inspect and validate it before retraining.",
             }
         elif failed_pipeline:
             return {
@@ -336,92 +370,37 @@ class MLOpsAgentOrchestrator:
             return {
                 "decision": "MAINTAIN CURRENT MODEL (REPAIR CLUSTER)",
                 "recommended_action": "Inspect Kubernetes container logs and consider rolling restart.",
-                "reasoning": "Serving pods are unhealthy, but model weights and dataset are stable.",
+                "reasoning": "Serving pods are unhealthy; investigate serving before changing model weights.",
             }
         else:
             return {
-                "decision": "NO RETRAINING NECESSARY",
-                "recommended_action": "Continue monitoring serving metrics and data volume.",
+                "decision": "UNKNOWN / INCONCLUSIVE",
+                "recommended_action": "Inspect live drift and labeled quality in the incident application.",
                 "reasoning": (
-                    "Best model meets quality thresholds, dataset matches DVC index, "
-                    "and Kubernetes service is healthy."
+                    "The best recorded model score meets the threshold, the tracked dataset is unchanged, "
+                    "and observed serving pods are ready. Live drift and labeled quality are not included "
+                    "in this CLI evidence."
                 ),
             }
 
     def _call_llm_tool_loop(self, query: str, confirmed: bool = False) -> List[Dict[str, Any]]:
-        """
-        Executes function calling. Uses external LLM API if key is present,
-        or falls back to the deterministic tool-calling provider.
-        """
-        # Check for Gemini API key
-        gemini_key = os.getenv("GEMINI_API_KEY")
-        if gemini_key:
-            try:
-                import urllib.request
-
-                model = os.getenv("GEMINI_MODEL", "gemini-1.5-flash")
-                url = (
-                    f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={gemini_key}"
-                )
-                headers = {"Content-Type": "application/json"}
-                gemini_tools = [{"function_declarations": TOOL_SCHEMAS}]
-                payload = {
-                    "contents": [{"role": "user", "parts": [{"text": query}]}],
-                    "tools": gemini_tools,
-                }
-                req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers)
-                with urllib.request.urlopen(req, timeout=10) as resp:
-                    resp_data = json.loads(resp.read().decode("utf-8"))
-                    calls = []
-                    candidates = resp_data.get("candidates", [])
-                    if candidates:
-                        parts = candidates[0].get("content", {}).get("parts", [])
-                        for part in parts:
-                            if "functionCall" in part:
-                                fn = part["functionCall"]
-                                calls.append({"name": fn["name"], "args": fn.get("args", {})})
+        """Select bounded tools through LangChain, or use local rules without a key."""
+        for provider, variable in (("gemini", "GEMINI_API_KEY"), ("openai", "OPENAI_API_KEY"),
+                                   ("anthropic", "ANTHROPIC_API_KEY")):
+            key = os.getenv(variable)
+            if key:
+                try:
+                    from control.providers import make_model
+                    message = make_model(provider, key).bind_tools(TOOL_SCHEMAS).invoke(query)
+                    calls = message.tool_calls
                     if calls:
-                        return calls
-            except Exception as e:
-                logger.warning(f"Gemini function calling fallback: {e}")
+                        return [{"name": call["name"], "args": call.get("args", {})} for call in calls]
+                    raise RuntimeError("Provider returned no tool calls")
+                except Exception as exc:
+                    logger.warning("%s function calling failed: %s", provider, type(exc).__name__)
+                    provider_label = {"openai": "OpenAI", "gemini": "Gemini"}.get(provider, provider)
+                    raise RuntimeError(f"{provider_label} provider failed; no tools were run") from None
 
-        # Check for OpenAI API key
-        openai_key = os.getenv("OPENAI_API_KEY")
-        if openai_key:
-            try:
-                import urllib.request
-
-                url = "https://api.openai.com/v1/chat/completions"
-                headers = {"Content-Type": "application/json", "Authorization": f"Bearer {openai_key}"}
-                tools_spec = [{"type": "function", "function": t} for t in TOOL_SCHEMAS]
-                payload = {
-                    "model": os.getenv("OPENAI_MODEL", "gpt-4o-mini"),
-                    "messages": [
-                        {
-                            "role": "system",
-                            "content": (
-                                "You are an expert MLOps AI Agent. Select appropriate tools to answer the query."
-                            ),
-                        },
-                        {"role": "user", "content": query},
-                    ],
-                    "tools": tools_spec,
-                    "tool_choice": "auto",
-                }
-                req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers)
-                with urllib.request.urlopen(req, timeout=10) as resp:
-                    resp_data = json.loads(resp.read().decode("utf-8"))
-                    msg = resp_data["choices"][0]["message"]
-                    calls = []
-                    if "tool_calls" in msg and msg["tool_calls"]:
-                        for tc in msg["tool_calls"]:
-                            fn = tc["function"]
-                            calls.append({"name": fn["name"], "args": json.loads(fn.get("arguments", "{}"))})
-                        return calls
-            except Exception as e:
-                logger.warning(f"OpenAI function calling fallback: {e}")
-
-        # Default: Use Smart Tool Selector across all 22 schemas
         return self.mock_llm.select_tools(query, [])
 
     def process_query(self, query: str, confirmed: bool = False, **kwargs) -> AgentStructuredResponse:
@@ -438,7 +417,13 @@ class MLOpsAgentOrchestrator:
         confirmation_required = None
 
         # 1. Determine tool calls via LLM function calling loop
-        planned_tools = self._call_llm_tool_loop(query, confirmed=confirmed)
+        try:
+            planned_tools = self._call_llm_tool_loop(query, confirmed=confirmed)
+        except RuntimeError as exc:
+            return AgentStructuredResponse(
+                query=query, known_facts=[], uncertainties=[str(exc)], recommended_actions=[],
+                tool_results=[], final_narrative=str(exc), confirmation_required=None,
+            )
 
         # 2. Check for Mandatory Scenario
         q_lower = query.lower()
@@ -485,7 +470,7 @@ class MLOpsAgentOrchestrator:
                 res_k8s = exec_res
             elif tool_name == "airflow_get_dag_run_status":
                 res_airflow = exec_res
-            elif tool_name == "dvc_detect_changes":
+            elif tool_name in {"dvc_check_tracked_changes", "dvc_detect_changes"}:
                 res_dvc_status = exec_res
 
             # Extract facts from tool executions
@@ -494,7 +479,10 @@ class MLOpsAgentOrchestrator:
                 if tool_name == "mlflow_get_best_run":
                     bid = data.get("best_run_id")
                     mval = data.get("best_metric_value")
-                    known_facts.append(f"Best model candidate from MLflow: Run ID '{bid}' with F1={mval:.4f}.")
+                    if isinstance(mval, (int, float)) and math.isfinite(mval):
+                        known_facts.append(f"Best model candidate from MLflow: Run ID '{bid}' with F1={mval:.4f}.")
+                    else:
+                        uncertainties.append("MLflow returned no valid model quality score.")
                 elif tool_name == "dvc_get_dataset_version":
                     tag = data.get("dvc_version_tag", data.get("git_tag"))
                     hsh = data.get("dvc_md5_hash")
