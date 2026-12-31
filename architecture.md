@@ -70,7 +70,7 @@ Every tool operates under the **Principle of Least Privilege**:
 | **MLflow** | `mlflow_get_run_details` | `MlflowClient.get_run` | **Read-Only**: Pulls metrics, artifacts, and tags (`dvc_data_hash`). |
 | **MLflow** | `mlflow_get_best_run` | `MlflowClient` search & sort | **Read-Only**: Filters `FINISHED` runs, enforces secondary accuracy gates. |
 | **MLflow** | `mlflow_compare_runs` | `MlflowClient` multi-run scan | **Read-Only**: Ranks last $N$ runs and generates defensible recommendation. |
-| **MLflow** | `mlflow_get_registered_model_info` | `MlflowClient.get_latest_versions` | **Read-Only**: Inspects model stages in Model Registry. |
+| **MLflow** | `mlflow_get_registered_model_info` | `MlflowClient.search_model_versions` | **Read-Only**: Inspects registered versions and aliases. |
 | **Airflow**| `airflow_list_dags` | Airflow REST API (`GET /dags`) | **Read-Only**: Lists active/paused workflows. |
 | **Airflow**| `airflow_get_dag_run_status` | Airflow REST API (`GET /dagRuns`) | **Read-Only**: Inspects latest run state, logical date, and timestamps. |
 | **Airflow**| `airflow_trigger_dag` | Airflow REST API (`POST /dagRuns`) | **Mutating**: Whitelist restricted (`ml_training_pipeline`). Requires `confirmed=True`. |

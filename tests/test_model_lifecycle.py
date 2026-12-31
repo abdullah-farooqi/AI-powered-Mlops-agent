@@ -20,7 +20,7 @@ def registered_run(tmp_path, monkeypatch):
     monkeypatch.setenv("MLFLOW_TRACKING_URI", uri)
     monkeypatch.chdir(tmp_path)
     data = Path(__file__).resolve().parents[1] / "data" / "raw_data.csv"
-    run_id = train_and_log(data_path=str(data), register_model=True)
+    run_id = train_and_log(data_path=str(data), register_model=True, airflow_dag_run_id="manual__test")
     return uri, run_id
 
 
@@ -32,6 +32,7 @@ def test_training_promotion_and_serving_uses_exact_registry_version(registered_r
     version = promote_run(run_id, uri)
     registry = MlflowClient(tracking_uri=uri)
     assert registry.get_model_version_by_alias("iris_classifier", "candidate").run_id == run_id
+    assert registry.get_run(run_id).data.tags["airflow_dag_run_id"] == "manual__test"
 
     monkeypatch.setenv("MODEL_VERSION", version)
 
@@ -41,7 +42,8 @@ def test_training_promotion_and_serving_uses_exact_registry_version(registered_r
             assert get_version()["model_version"] == version
             prediction = predict(PredictionRequest(features=[5.1, 3.5, 1.4, 0.2]))
             assert prediction.model_version == version
-            for invalid in ([1, 2, 3], [1, 2, 3, 4, 5], [1, -1, 2, 3], [1, 2, 3, "NaN"]):
+            for invalid in ([1, 2, 3], [1, 2, 3, 4, 5], [1, -1, 2, 3], [1, 2, 3, "NaN"],
+                            [True, 2, 3, 4]):
                 with pytest.raises(ValidationError):
                     PredictionRequest.model_validate({"features": invalid})
 

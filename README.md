@@ -32,6 +32,7 @@ assignment-03-mlops-agent/
 │   └── schemas.py          # Pydantic schemas and LLM function-calling declarations
 ├── api/                    # Production FastAPI serving service
 │   ├── main.py             # REST API endpoints (/health, /ready, /predict)
+│   ├── requirements.txt     # Runtime-only dependencies for the API image
 │   └── test_api.py         # Test client for FastAPI service
 ├── deployment/             # Approved model deployment and rollback command
 ├── dags/
@@ -47,6 +48,7 @@ assignment-03-mlops-agent/
 │   ├── deployment.yaml     # 2-replica deployment with liveness & readiness probes
 │   └── service.yaml        # ClusterIP service routing port 80 -> 8000
 ├── screenshots/            # Demonstration screenshots checklist and defense evidence
+├── scripts/ci/             # Repeatable service integration check for CI
 ├── tests/                  # Automated unit, safety, and lifecycle tests
 │   ├── test_agent_orchestrator.py
 │   ├── test_airflow_tools.py
@@ -222,6 +224,12 @@ python -m agent.main --query "Restart the prediction service deployment." --conf
 ---
 
 ## 🧪 Testing & Code Quality
+
+GitHub Actions runs lint, unit and local registry tests, manifest validation,
+then a separate integration job with the pinned Airflow 2.10.2 and MLflow 2.18.0
+containers. That job triggers a real DAG run and verifies the promoted model
+through the containerized API. Its committed CSV fixture matches the DVC pointer
+so a fresh checkout can run without the machine-local DVC remote.
 
 ### 1. Code Quality & Linting
 Enforce PEP8 compliance with zero warnings:

@@ -1,9 +1,9 @@
 import os
-import numpy as np
+import pandas as pd
 import mlflow.sklearn
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, status
-from pydantic import BaseModel, Field, confloat
+from pydantic import BaseModel, Field, confloat, field_validator
 from typing import List, Optional
 
 MODEL = None
@@ -46,6 +46,13 @@ class PredictionRequest(BaseModel):
         ..., min_length=4, max_length=4, examples=[[5.1, 3.5, 1.4, 0.2]],
         description="Four positive, finite iris measurements in centimetres",
     )
+
+    @field_validator("features", mode="before")
+    @classmethod
+    def reject_booleans(cls, values):
+        if isinstance(values, list) and any(isinstance(value, bool) for value in values):
+            raise ValueError("Features must be numeric measurements")
+        return values
 
 
 class PredictionResponse(BaseModel):
@@ -92,7 +99,9 @@ def predict(request: PredictionRequest):
             detail="Registered model version is not loaded.",
         )
 
-    features = np.array(request.features).reshape(1, -1)
+    features = pd.DataFrame(
+        [request.features], columns=["sepal_length", "sepal_width", "petal_length", "petal_width"]
+    )
 
     try:
         pred = int(MODEL.predict(features)[0])

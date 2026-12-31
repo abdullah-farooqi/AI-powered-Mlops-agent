@@ -90,6 +90,7 @@ def train_and_log(
     data_path: str = "data/raw_data.csv",
     run_name: str = "rf-classifier-run",
     register_model: bool = True,
+    airflow_dag_run_id: str = "",
 ):
     experiment_name = os.getenv("MLFLOW_EXPERIMENT_NAME", "mlops-model-training")
     tracking_uri = resolve_mlflow_tracking_uri(require_server=register_model)
@@ -144,6 +145,8 @@ def train_and_log(
         mlflow.set_tag("git_commit", provenance["git_commit"])
         mlflow.set_tag("dataset_rows", str(row_count))
         mlflow.set_tag("pipeline_trigger", os.getenv("PIPELINE_TRIGGER", "manual_or_airflow"))
+        if airflow_dag_run_id:
+            mlflow.set_tag("airflow_dag_run_id", airflow_dag_run_id)
 
         # Save model locally
         os.makedirs("training", exist_ok=True)

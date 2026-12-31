@@ -2,56 +2,69 @@ name: MLOps Agent CI
 
 on:
   push:
-    branches: [ main, master ]
   pull_request:
-    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  lint-and-test:
+  checks:
     runs-on: ubuntu-latest
-
+    timeout-minutes: 20
     steps:
-    - name: Checkout Repository
-      uses: actions/checkout@v4
-      with:
-        fetch-depth: 0
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.11'
+          cache: pip
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Lint
+        run: flake8 agent/ api/ training/ dags/ deployment/ tests/ scripts/
+      - name: Unit and local registry integration tests
+        run: pytest -q --cov=agent --cov=api --cov=training --cov=deployment --cov-report=term tests/ api/
+      - name: Validate deployment manifests and Compose configuration
+        run: |
+          python - <<'PY'
+          from pathlib import Path
+          import yaml
 
-    - name: Set up Python 3.11
-      uses: actions/setup-python@v5
-      with:
-        python-version: "3.11"
-        cache: 'pip'
+          for path in Path('kubernetes').glob('*.yaml'):
+              manifest = yaml.safe_load(path.read_text())
+              assert manifest['apiVersion'] and manifest['kind'] and manifest['metadata']['name'], path
+          print('Kubernetes manifests parsed')
+          PY
+          docker compose config --quiet
 
-    - name: Install Dependencies
-      run: |
-        python -m pip install --upgrade pip
-        pip install -r requirements.txt
-
-    - name: Lint with Flake8
-      run: |
-        # Strict linting gate across all modules including dags and scripts
-        flake8 agent/ api/ training/ dags/ tests/ scripts/
-
-    - name: Run Automated Pytest Suite with Coverage
-      run: |
-        pytest -v --cov=agent --cov=api --cov=training --cov-report=term --cov-report=xml tests/ api/
-
-    - name: Validate Kubernetes Manifests
-      run: |
-        python -c "
-        import yaml
-        manifests = [
-            'kubernetes/namespace.yaml',
-            'kubernetes/configmap.yaml',
-            'kubernetes/deployment.yaml',
-            'kubernetes/service.yaml',
-            'kubernetes/failure_pod_crash.yaml'
-        ]
-        for path in manifests:
-            with open(path, 'r') as f:
-                doc = yaml.safe_load(f)
-            assert 'apiVersion' in doc, f'{path} missing apiVersion'
-            assert 'kind' in doc, f'{path} missing kind'
-            assert 'metadata' in doc and 'name' in doc['metadata'], f'{path} missing metadata.name'
-            print(f'Successfully validated Kubernetes manifest structure: {path} ({doc[\"kind\"]}: {doc[\"metadata\"][\"name\"]})')
-        "
+  service-integration:
+    needs: checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      MLFLOW_TRACKING_URI: http://127.0.0.1:5060
+      MLFLOW_HTTP_REQUEST_TIMEOUT: '3'
+      MLFLOW_HTTP_REQUEST_MAX_RETRIES: '1'
+      AIRFLOW_BASE_URL: http://127.0.0.1:8080
+      AIRFLOW_USER: admin
+      AIRFLOW_PASSWORD: admin
+      API_BASE_URL: http://127.0.0.1:8001
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.11'
+          cache: pip
+      - name: Install integration client dependencies
+        run: python -m pip install mlflow-skinny==2.18.0 requests==2.32.3
+      - name: Start pinned Airflow and MLflow services
+        run: docker compose up -d mlflow airflow
+      - name: Verify training, promotion, and containerized inference
+        run: python -m scripts.ci.verify_lifecycle
+      - name: Stop services
+        if: always()
+        run: docker compose --profile serving down --remove-orphans

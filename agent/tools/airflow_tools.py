@@ -1,4 +1,5 @@
 import os
+from urllib.parse import quote
 from typing import Dict, Any, Optional
 import requests
 
@@ -41,9 +42,11 @@ def airflow_get_dag_run_status(dag_id: str = "ml_training_pipeline", run_id: Opt
     """
     try:
         url = f"{AIRFLOW_BASE_URL}/dags/{dag_id}/dagRuns"
+        if run_id:
+            url = f"{url}/{quote(run_id, safe='')}"
         resp = requests.get(url, auth=(AIRFLOW_USER, AIRFLOW_PASSWORD), timeout=5)
         if resp.status_code == 200:
-            runs = resp.json().get("dag_runs", [])
+            runs = [resp.json()] if run_id else resp.json().get("dag_runs", [])
             if not runs:
                 return {
                     "status": "success",
