@@ -19,7 +19,7 @@ def registered_run(tmp_path, monkeypatch):
     uri = (tmp_path / "registry").as_uri()
     monkeypatch.setenv("MLFLOW_TRACKING_URI", uri)
     monkeypatch.chdir(tmp_path)
-    data = Path(__file__).resolve().parents[1] / "data" / "raw_data.csv"
+    data = Path(__file__).resolve().parent / "fixtures" / "raw_data.csv"
     run_id = train_and_log(data_path=str(data), register_model=True, airflow_dag_run_id="manual__test")
     return uri, run_id
 
