@@ -33,8 +33,9 @@ assignment-03-mlops-agent/
 ├── api/                    # Production FastAPI serving service
 │   ├── main.py             # REST API endpoints (/health, /ready, /predict)
 │   └── test_api.py         # Test client for FastAPI service
+├── deployment/             # Approved model deployment and rollback command
 ├── dags/
-│   └── training_pipeline.py# Airflow 3 compatible DAG with quality gate
+│   └── training_pipeline.py# Airflow 2.10 DAG with quality gate
 ├── data/
 │   ├── raw_data.csv        # Iris dataset (150 samples)
 │   └── raw_data.csv.dvc    # DVC tracking descriptor
@@ -46,7 +47,7 @@ assignment-03-mlops-agent/
 │   ├── deployment.yaml     # 2-replica deployment with liveness & readiness probes
 │   └── service.yaml        # ClusterIP service routing port 80 -> 8000
 ├── screenshots/            # Demonstration screenshots checklist and defense evidence
-├── tests/                  # 26 automated unit & safety tests (100% green)
+├── tests/                  # Automated unit, safety, and lifecycle tests
 │   ├── test_agent_orchestrator.py
 │   ├── test_airflow_tools.py
 │   ├── test_dvc_tools.py
@@ -78,7 +79,7 @@ Copy the template configuration file:
 cp .env.example .env
 ```
 Default parameters in `.env.example`:
-- `MLFLOW_TRACKING_URI=http://127.0.0.1:5000`
+- `MLFLOW_TRACKING_URI=http://127.0.0.1:5060`
 - `AIRFLOW_BASE_URL=http://127.0.0.1:8080`
 - `AIRFLOW_USERNAME=admin`
 - `AIRFLOW_PASSWORD=admin`
@@ -93,7 +94,7 @@ To launch MLflow and Apache Airflow simultaneously:
 ```bash
 docker compose up -d
 ```
-- **MLflow Tracking UI**: [http://127.0.0.1:5000](http://127.0.0.1:5000)
+- **MLflow Tracking UI**: [http://127.0.0.1:5060](http://127.0.0.1:5060)
 - **Airflow Webserver**: [http://127.0.0.1:8080](http://127.0.0.1:8080)
 
 ### Option B: Standalone MLflow Server
@@ -124,6 +125,9 @@ This logs:
 - Provenance tags: `dataset_version_md5` and `git_commit`
 - Artifacts: serialized model registered under `iris_classifier`
 
+Registered training fails if MLflow is unavailable. The Airflow quality gate promotes the
+registered version from that run to the `candidate` alias; it does not deploy it.
+
 ---
 
 ## 🚢 Kubernetes Deployment
@@ -141,6 +145,40 @@ kubectl apply -f kubernetes/configmap.yaml
 kubectl apply -f kubernetes/deployment.yaml
 kubectl apply -f kubernetes/service.yaml
 ```
+
+The API loads its pinned `MODEL_VERSION` from MLflow at startup. Its readiness probe
+returns 503 until that exact version loads. Configure an MLflow tracking URL reachable
+from the Kubernetes pods before deployment. The URL in `kubernetes/deployment.yaml`
+is an example service name and requires a reachable MLflow service in that namespace.
+
+For a local HTTP check without Kubernetes, start the Compose API with the candidate
+version shown by the Airflow promotion task:
+
+```bash
+MODEL_VERSION=3 docker compose --profile serving up -d --build api
+curl -f http://localhost:8001/ready
+curl -f http://localhost:8001/version
+curl -f http://localhost:8001/predict -H 'Content-Type: application/json' \
+  -d '{"features":[5.1,3.5,1.4,0.2]}'
+```
+
+Replace `3` with the version from your own run. The Compose API uses MLflow at
+`http://mlflow:5000` inside the Compose network.
+
+Approve and verify the candidate deployment with a stable API URL reachable during
+rollout, such as an Ingress or NodePort endpoint:
+
+```bash
+python -m deployment.lifecycle deploy --tracking-uri http://localhost:5060 \
+  --pod-tracking-uri http://YOUR_REACHABLE_MLFLOW_HOST:5060 \
+  --api-url http://localhost:8000 --approve
+```
+
+This waits for every replica, checks `/ready`, `/version`, and `/predict`, then sets
+the registry `champion` alias. A failed rollout attempts to restore the prior version.
+To roll back deliberately, run the same command with `rollback` in place of `deploy`.
+Rollback uses the previous version saved on the deployment template. The first
+deployment has no previous version to restore.
 
 Verify deployment status:
 ```bash
@@ -192,14 +230,14 @@ flake8 agent/ api/ training/ tests/
 ```
 
 ### 2. Pytest Automated Test Suite
-Run the comprehensive 26-test suite:
+Run the automated suite:
 ```bash
-pytest -v tests/
+pytest -v tests/ api/
 ```
 
 With coverage report:
 ```bash
-pytest -v --cov=agent --cov=api --cov=training tests/
+pytest -v --cov=agent --cov=api --cov=training tests/ api/
 ```
 
 ---

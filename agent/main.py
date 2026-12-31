@@ -1,10 +1,9 @@
 import argparse
+from dotenv import load_dotenv
 from rich.console import Console
 from rich.panel import Panel
 from rich.table import Table
 from rich.markdown import Markdown
-
-from agent.orchestrator import MLOpsAgentOrchestrator
 
 console = Console()
 
@@ -65,6 +64,9 @@ def display_response(resp):
 
 
 def main():
+    load_dotenv()
+    from agent.orchestrator import MLOpsAgentOrchestrator
+
     parser = argparse.ArgumentParser(description="Production-Ready MLOps AI Agent CLI")
     parser.add_argument("--query", type=str, help="Single natural language request to evaluate", default=None)
     parser.add_argument(

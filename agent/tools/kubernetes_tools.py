@@ -232,7 +232,7 @@ def k8s_get_deployed_version(
         dep = apps_api.read_namespaced_deployment(name=deployment_name, namespace=namespace, _request_timeout=5)
         container = dep.spec.template.spec.containers[0]
 
-        # Read configmap for APP_VERSION & MODEL_VERSION
+        # Read ConfigMap for application metadata; model version is pinned on the pod template.
         config_data = {}
         try:
             cm = core_api.read_namespaced_config_map(
@@ -250,7 +250,9 @@ def k8s_get_deployed_version(
             "desired_replicas": dep.spec.replicas,
             "ready_replicas": dep.status.ready_replicas or 0,
             "configmap_app_version": config_data.get("APP_VERSION", "unknown"),
-            "configmap_model_version": config_data.get("MODEL_VERSION", "unknown"),
+            "model_version": next(
+                (item.value for item in (container.env or []) if item.name == "MODEL_VERSION"), "unknown"
+            ),
             "environment": config_data.get("ENVIRONMENT", "production"),
         }
     except Exception as e:

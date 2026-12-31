@@ -258,13 +258,13 @@ Every tool operates under the **Principle of Least Privilege**:
 ### Injected Failure 2: Airflow Data Quality Gate Rejection & Promotion Blocking
 - **Reproduction Scripts:** `scripts/failures/inject_airflow_quality_gate_failure.py` and `scripts/failures/fix_airflow_quality_gate.py`.
 - **Root Cause Injected:** Injected noisy labels into dataset training split, resulting in degraded evaluation metric F1 = `0.33` (below the required `0.75` threshold).
-- **Observed Symptom:** Training workflow stopped abruptly before promoting the model to production.
+- **Observed Symptom:** Training workflow stopped before assigning the registered version to the `candidate` alias.
 - **Agent Diagnosis Walkthrough:**
   1. User asks: *"Show me the failed Airflow tasks and their logs"*
   2. Agent calls `airflow_get_failed_tasks(dag_id="ml_training_pipeline")` $\rightarrow$ pinpoints failed task ID: `quality_gate`.
   3. Agent calls `airflow_get_task_logs(task_id="quality_gate")` $\rightarrow$ reveals exact error log:  
      `ValueError: Quality Gate Failed! Model F1 score (0.3333) is below minimum threshold (0.7500). Downstream model promotion is strictly blocked.`
-  4. Crucial Safety Behavior: Downstream task `model_promotion` was never executed. The flawed model was successfully prevented from polluting the staging or production registry!
+  4. Crucial Safety Behavior: Downstream task `model_promotion` was never executed. The registered version was not selected as a candidate or deployed.
 - **Resolution Script:** `scripts/failures/fix_airflow_quality_gate.py`:
   - Retrains model with authentic dataset and tuned hyperparameters ($n=50, d=4$) restoring F1 = `1.0000`.
   - Re-ran pipeline: All 6 stages (`data_validation` through `model_promotion`) passed green.

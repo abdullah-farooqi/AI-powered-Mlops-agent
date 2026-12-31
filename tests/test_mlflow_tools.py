@@ -55,9 +55,27 @@ def test_mlflow_compare_runs_ranking(mocker):
 
 def test_mlflow_get_registered_model_info_error_on_failure(mocker):
     mock_client = MagicMock()
-    mock_client.get_latest_versions.side_effect = Exception("Registry storage unavailable")
+    mock_client.search_model_versions.side_effect = Exception("Registry storage unavailable")
     mocker.patch("agent.tools.mlflow_tools._get_client", return_value=mock_client)
 
     res = mlflow_get_registered_model_info("iris_classifier")
     assert res["status"] == "error"
     assert "Registry storage unavailable" in res["error"]
+
+
+def test_mlflow_registered_model_info_includes_aliases(mocker):
+    version = MagicMock()
+    version.version = 4
+    version.current_stage = "None"
+    version.aliases = ["candidate", "champion"]
+    version.run_id = "run_4"
+    version.status = "READY"
+    registry = MagicMock()
+    registry.search_model_versions.return_value = [version]
+    mocker.patch("agent.tools.mlflow_tools._get_client", return_value=registry)
+
+    result = mlflow_get_registered_model_info("iris_classifier")
+    assert result["registered_versions"] == [
+        {"version": "4", "stage": "None", "aliases": ["candidate", "champion"],
+         "run_id": "run_4", "status": "READY"}
+    ]

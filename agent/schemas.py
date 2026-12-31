@@ -130,7 +130,7 @@ TOOL_SCHEMAS = [
     },
     {
         "name": "mlflow_get_registered_model_info",
-        "description": "Queries MLflow Model Registry for registered versions and deployment stages.",
+        "description": "Queries MLflow Model Registry for registered versions and candidate/champion aliases.",
         "parameters": {
             "type": "object",
             "properties": {"model_name": {"type": "string", "default": "iris_classifier"}},

@@ -91,22 +91,11 @@ def evaluate_model(**kwargs):
 
     logger.info(f"Evaluating model metrics for MLflow Run ID: {run_id}")
 
-    from mlflow.tracking import MlflowClient
-
+    from training.lifecycle import evaluate_run
     tracking_uri = os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000")
-    client = MlflowClient(tracking_uri=tracking_uri)
-
-    try:
-        run = client.get_run(run_id)
-        metrics = run.data.metrics
-    except Exception as e:
-        raise RuntimeError(f"Failed retrieving MLflow metrics for run '{run_id}': {e}")
-
-    f1 = float(metrics.get("f1_score", 0.0))
-    acc = float(metrics.get("accuracy", 0.0))
-
-    if not metrics:
-        raise ValueError(f"Run '{run_id}' contains no logged metrics.")
+    metrics = evaluate_run(run_id, tracking_uri)
+    f1 = metrics["f1_score"]
+    acc = metrics["accuracy"]
 
     logger.info(f"Retrieved authentic metrics: F1={f1:.4f}, Accuracy={acc:.4f}")
     if ti:
@@ -128,16 +117,13 @@ def quality_gate(**kwargs):
     if f1 is None:
         raise ValueError("Quality Gate failure: No F1 score received from upstream model evaluation stage.")
 
+    from training.lifecycle import enforce_quality
     min_threshold = 0.75
     logger.info(f"Enforcing Quality Gate: F1={f1:.4f} vs threshold={min_threshold}")
-    if f1 < min_threshold:
-        raise ValueError(
-            f"Quality Gate Failed! Model F1 score ({f1:.4f}) is below minimum threshold ({min_threshold}). "
-            "Downstream model promotion is strictly blocked."
-        )
+    enforce_quality(f1, min_threshold)
 
     logger.info(f"Quality Gate PASSED: Model F1 ({f1:.4f}) >= {min_threshold}")
-    return {"quality_gate": "passed", "promoted": True}
+    return {"quality_gate": "passed"}
 
 
 def promote_model(**kwargs):
@@ -152,31 +138,23 @@ def promote_model(**kwargs):
 
     logger.info(f"Promoting model from Run ID '{run_id}' in MLflow Model Registry.")
 
-    from mlflow.tracking import MlflowClient
-
+    from training.lifecycle import promote_run
     tracking_uri = os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000")
-    client = MlflowClient(tracking_uri=tracking_uri)
     model_name = "iris_classifier"
+    version = promote_run(run_id, tracking_uri, model_name)
+    logger.info("Promoted %s version %s from run %s as candidate", model_name, version, run_id)
 
-    try:
-        client.set_registered_model_tag(model_name, "promoted_run_id", str(run_id))
-        client.set_registered_model_tag(model_name, "deployment_stage", "Staging")
-        client.set_registered_model_tag(model_name, "promoted_at", datetime.utcnow().isoformat())
-        logger.info(f"Model '{model_name}' successfully tagged for Staging promotion.")
-    except Exception as e:
-        logger.warning(f"Notice: Model registry promotion tag update: {e}")
-
-    return {"promoted_to_staging": True, "run_id": run_id}
+    return {"candidate_version": version, "run_id": run_id}
 
 
-# Modern Airflow 3 compatible DAG definition (schedule=None replaces deprecated schedule_interval)
+# Airflow 2.10 DAG definition.
 with DAG(
     dag_id="ml_training_pipeline",
     default_args=default_args,
     description="Production MLOps training DAG: validation -> preprocessing -> training -> evaluation -> quality_gate",
     schedule=None,
     catchup=False,
-    tags=["mlops", "agent", "training", "airflow3"],
+    tags=["mlops", "agent", "training"],
 ) as dag:
 
     t1_validation = PythonOperator(

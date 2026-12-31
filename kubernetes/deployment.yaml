@@ -30,6 +30,11 @@ spec:
         envFrom:
         - configMapRef:
             name: mlops-prediction-config
+        env:
+        - name: MODEL_VERSION
+          value: "0"
+        - name: MLFLOW_TRACKING_URI
+          value: "http://mlflow.mlops-app.svc.cluster.local:5000"
         resources:
           requests:
             cpu: "100m"

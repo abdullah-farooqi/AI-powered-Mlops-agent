@@ -5,67 +5,23 @@ import requests
 # Support both AIRFLOW_USERNAME and AIRFLOW_USER
 AIRFLOW_USER = os.getenv("AIRFLOW_USERNAME") or os.getenv("AIRFLOW_USER", "admin")
 AIRFLOW_PASSWORD = os.getenv("AIRFLOW_PASSWORD", "admin")
-AIRFLOW_JWT_TOKEN = os.getenv("AIRFLOW_JWT_TOKEN", None)
-
 _raw_base = os.getenv("AIRFLOW_BASE_URL", "http://localhost:8080").rstrip("/")
-if not (_raw_base.endswith("/api/v1") or _raw_base.endswith("/api/v2")):
-    # Default to modern Airflow v2 API root, backward compatible with v1
+if _raw_base.endswith("/api/v2"):
+    raise ValueError("Airflow 2.10.2 requires the /api/v1 endpoint")
+if not _raw_base.endswith("/api/v1"):
+    # The Compose image is Airflow 2.10.2, which serves the stable v1 API.
     AIRFLOW_BASE_URL = f"{_raw_base}/api/v1"
 else:
     AIRFLOW_BASE_URL = _raw_base
 
 APPROVED_DAGS = {"ml_training_pipeline"}
-_cached_token = None
-
-
-def _get_jwt_token() -> Optional[str]:
-    """Dynamically obtain JWT token from Airflow authentication endpoint if needed."""
-    global _cached_token
-    if AIRFLOW_JWT_TOKEN:
-        return AIRFLOW_JWT_TOKEN
-    if _cached_token:
-        return _cached_token
-
-    # Attempt to fetch token from Airflow auth endpoint
-    host_root = AIRFLOW_BASE_URL.split("/api")[0]
-    token_endpoints = [
-        f"{host_root}/auth/token",
-        f"{host_root}/api/v2/auth/token",
-        f"{host_root}/api/v1/security/oauth/token",
-    ]
-    for endpoint in token_endpoints:
-        try:
-            resp = requests.post(endpoint, json={"username": AIRFLOW_USER, "password": AIRFLOW_PASSWORD}, timeout=2)
-            if resp.status_code == 200:
-                data = resp.json()
-                token = data.get("access_token") or data.get("jwt_token") or data.get("token")
-                if token:
-                    _cached_token = token
-                    return _cached_token
-        except Exception:
-            pass
-    return None
-
-
-def _get_auth_headers() -> Dict[str, str]:
-    token = _get_jwt_token()
-    if token:
-        return {"Authorization": f"Bearer {token}"}
-    return {}
-
-
-def _get_auth():
-    token = _get_jwt_token()
-    if not token:
-        return (AIRFLOW_USER, AIRFLOW_PASSWORD)
-    return None
 
 
 def airflow_list_dags() -> Dict[str, Any]:
     """Task 3.1: List available Airflow DAGs via REST API. Never fabricates results if offline."""
     try:
         url = f"{AIRFLOW_BASE_URL}/dags"
-        resp = requests.get(url, auth=_get_auth(), headers=_get_auth_headers(), timeout=5)
+        resp = requests.get(url, auth=(AIRFLOW_USER, AIRFLOW_PASSWORD), timeout=5)
         if resp.status_code == 200:
             data = resp.json()
             dags = [
@@ -85,7 +41,7 @@ def airflow_get_dag_run_status(dag_id: str = "ml_training_pipeline", run_id: Opt
     """
     try:
         url = f"{AIRFLOW_BASE_URL}/dags/{dag_id}/dagRuns"
-        resp = requests.get(url, auth=_get_auth(), headers=_get_auth_headers(), timeout=5)
+        resp = requests.get(url, auth=(AIRFLOW_USER, AIRFLOW_PASSWORD), timeout=5)
         if resp.status_code == 200:
             runs = resp.json().get("dag_runs", [])
             if not runs:
@@ -140,7 +96,7 @@ def airflow_trigger_dag(
     try:
         url = f"{AIRFLOW_BASE_URL}/dags/{dag_id}/dagRuns"
         payload = {"conf": conf or {}}
-        resp = requests.post(url, json=payload, auth=_get_auth(), headers=_get_auth_headers(), timeout=5)
+        resp = requests.post(url, json=payload, auth=(AIRFLOW_USER, AIRFLOW_PASSWORD), timeout=5)
         if resp.status_code in [200, 201]:
             data = resp.json()
             return {
@@ -168,7 +124,7 @@ def airflow_get_failed_tasks(dag_id: str = "ml_training_pipeline", run_id: Optio
             return {"status": "success", "dag_id": dag_id, "failed_tasks": [], "note": "No active runs found."}
 
         url = f"{AIRFLOW_BASE_URL}/dags/{dag_id}/dagRuns/{run_id}/taskInstances"
-        resp = requests.get(url, auth=_get_auth(), headers=_get_auth_headers(), timeout=5)
+        resp = requests.get(url, auth=(AIRFLOW_USER, AIRFLOW_PASSWORD), timeout=5)
         if resp.status_code == 200:
             tasks = resp.json().get("task_instances", [])
             failed_list = []
@@ -199,7 +155,7 @@ def airflow_get_task_logs(dag_id: str, run_id: str, task_id: str, try_number: in
     """Task 3.5: Retrieve task execution logs for failure diagnostics."""
     try:
         url = f"{AIRFLOW_BASE_URL}/dags/{dag_id}/dagRuns/{run_id}/taskInstances/{task_id}/logs/{try_number}"
-        resp = requests.get(url, auth=_get_auth(), headers=_get_auth_headers(), timeout=5)
+        resp = requests.get(url, auth=(AIRFLOW_USER, AIRFLOW_PASSWORD), timeout=5)
         if resp.status_code == 200:
             return {
                 "status": "success",

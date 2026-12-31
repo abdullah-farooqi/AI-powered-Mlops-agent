@@ -8,7 +8,7 @@ def _get_client() -> MlflowClient:
     """Connect to MLflow server. Sets strict timeouts and retries so failures fail fast."""
     os.environ["MLFLOW_HTTP_REQUEST_TIMEOUT"] = os.getenv("MLFLOW_HTTP_REQUEST_TIMEOUT", "3")
     os.environ["MLFLOW_HTTP_REQUEST_MAX_RETRIES"] = os.getenv("MLFLOW_HTTP_REQUEST_MAX_RETRIES", "1")
-    tracking_uri = os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000")
+    tracking_uri = os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5060")
     mlflow.set_tracking_uri(tracking_uri)
     return MlflowClient(tracking_uri=tracking_uri)
 
@@ -220,11 +220,15 @@ def mlflow_compare_runs(
 
 
 def mlflow_get_registered_model_info(model_name: str = "iris_classifier") -> Dict[str, Any]:
-    """Task 2.5: Retrieve model versions and registry stages. Returns explicit error on failure."""
+    """Retrieve registered versions and aliases, including candidate and champion."""
     try:
         client = _get_client()
-        versions = client.get_latest_versions(model_name)
-        ver_details = [{"version": v.version, "stage": v.current_stage, "run_id": v.run_id} for v in versions]
+        versions = client.search_model_versions(f"name='{model_name}'")
+        ver_details = [
+            {"version": str(v.version), "stage": v.current_stage, "aliases": list(v.aliases or []),
+             "run_id": v.run_id, "status": v.status}
+            for v in versions
+        ]
         return {
             "status": "success",
             "model_name": model_name,

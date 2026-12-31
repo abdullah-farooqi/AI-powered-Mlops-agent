@@ -6,6 +6,5 @@ metadata:
 data:
   APP_VERSION: "1.0.0"
   MODEL_NAME: "iris_classifier"
-  MODEL_VERSION: "v1.0.0"
   ENVIRONMENT: "production"
   LOG_LEVEL: "INFO"

@@ -1,36 +1,36 @@
 import os
-import joblib
 import numpy as np
+import mlflow.sklearn
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, HTTPException, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, confloat
 from typing import List, Optional
 
-MODEL_PATH = os.getenv("MODEL_PATH", "training/model.joblib")
 MODEL = None
 APP_READY = False
+LOADED_VERSION = None
 
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Modern FastAPI lifespan context manager for startup and shutdown."""
-    global MODEL, APP_READY
-    if os.path.exists(MODEL_PATH):
-        try:
-            MODEL = joblib.load(MODEL_PATH)
-            APP_READY = True
-            print(f"Loaded trained model successfully from {MODEL_PATH}")
-        except Exception as e:
-            MODEL = None
-            APP_READY = False
-            print(f"Failed to load model from {MODEL_PATH}: {e}")
-    else:
-        MODEL = None
-        APP_READY = False
-        print(f"Warning: Model file '{MODEL_PATH}' not found. Application will serve 503 until model is available.")
+    global MODEL, APP_READY, LOADED_VERSION
+    version = os.getenv("MODEL_VERSION", "")
+    name = os.getenv("MODEL_NAME", "iris_classifier")
+    MODEL, APP_READY, LOADED_VERSION = None, False, None
+    try:
+        if not version.isdecimal() or not name.replace("_", "").isalnum():
+            raise ValueError("MODEL_VERSION must be numeric and MODEL_NAME must be an identifier")
+        MODEL = mlflow.sklearn.load_model(f"models:/{name}/{version}")
+        LOADED_VERSION = version
+        APP_READY = True
+        print(f"Loaded registered model {name} version {version}")
+    except Exception as exc:
+        print(f"Model startup failed: {exc}")
     yield
     MODEL = None
     APP_READY = False
+    LOADED_VERSION = None
 
 
 app = FastAPI(
@@ -42,7 +42,10 @@ app = FastAPI(
 
 
 class PredictionRequest(BaseModel):
-    features: List[float] = Field(..., example=[5.1, 3.5, 1.4, 0.2], description="Feature vector for inference")
+    features: List[confloat(gt=0, allow_inf_nan=False)] = Field(
+        ..., min_length=4, max_length=4, examples=[[5.1, 3.5, 1.4, 0.2]],
+        description="Four positive, finite iris measurements in centimetres",
+    )
 
 
 class PredictionResponse(BaseModel):
@@ -66,7 +69,7 @@ def readiness_probe():
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Application initialization in progress or model artifact not loaded",
         )
-    return {"status": "ready", "model_loaded": True}
+    return {"status": "ready", "model_loaded": True, "model_version": LOADED_VERSION}
 
 
 @app.get("/version", tags=["Metadata"])
@@ -75,7 +78,7 @@ def get_version():
     return {
         "app_version": os.getenv("APP_VERSION", "1.0.0"),
         "model_name": os.getenv("MODEL_NAME", "iris_classifier"),
-        "model_version": os.getenv("MODEL_VERSION", "v1.0.0"),
+        "model_version": LOADED_VERSION,
         "environment": os.getenv("ENVIRONMENT", "production"),
     }
 
@@ -86,7 +89,7 @@ def predict(request: PredictionRequest):
     if not APP_READY or MODEL is None:
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail="Model is not ready to serve predictions. Ensure model.joblib is trained and mounted.",
+            detail="Registered model version is not loaded.",
         )
 
     features = np.array(request.features).reshape(1, -1)
@@ -100,6 +103,6 @@ def predict(request: PredictionRequest):
     return PredictionResponse(
         prediction=pred,
         probabilities=probs,
-        model_version=os.getenv("MODEL_VERSION", "v1.0.0"),
+        model_version=LOADED_VERSION,
         app_version=os.getenv("APP_VERSION", "1.0.0"),
     )

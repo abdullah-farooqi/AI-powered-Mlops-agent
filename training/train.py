@@ -8,9 +8,12 @@ import pandas as pd
 import joblib
 import mlflow
 import mlflow.sklearn
+from dotenv import load_dotenv
 from sklearn.model_selection import train_test_split
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.metrics import accuracy_score, f1_score, precision_score, recall_score
+
+load_dotenv()
 
 
 def get_git_provenance(dvc_file_path: str = "data/raw_data.csv.dvc") -> dict:
@@ -63,13 +66,15 @@ def compute_file_md5(filepath: str) -> str:
     return hasher.hexdigest()
 
 
-def resolve_mlflow_tracking_uri() -> str:
-    uri = os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000")
+def resolve_mlflow_tracking_uri(require_server: bool = False) -> str:
+    uri = os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5060")
     if uri.startswith("http://") or uri.startswith("https://"):
         try:
             urllib.request.urlopen(f"{uri}/health", timeout=1)
             return uri
-        except Exception:
+        except Exception as exc:
+            if require_server:
+                raise RuntimeError(f"MLflow tracking server unavailable at '{uri}': {exc}") from exc
             # Fallback to local mlruns with properly escaped path
             abs_path = os.path.abspath("mlruns")
             quoted = urllib.parse.quote(abs_path)
@@ -87,7 +92,7 @@ def train_and_log(
     register_model: bool = True,
 ):
     experiment_name = os.getenv("MLFLOW_EXPERIMENT_NAME", "mlops-model-training")
-    tracking_uri = resolve_mlflow_tracking_uri()
+    tracking_uri = resolve_mlflow_tracking_uri(require_server=register_model)
     mlflow.set_tracking_uri(tracking_uri)
     mlflow.set_experiment(experiment_name)
 
@@ -145,11 +150,8 @@ def train_and_log(
         joblib.dump(clf, "training/model.joblib")
 
         # Register to MLflow Model Registry when requested and supported
-        model_reg_name = "iris_classifier" if (register_model and not tracking_uri.startswith("file://")) else None
-        try:
-            mlflow.sklearn.log_model(sk_model=clf, artifact_path="model", registered_model_name=model_reg_name)
-        except Exception as e:
-            print(f"Warning: MLflow model logging/registration fallback: {e}")
+        model_reg_name = "iris_classifier" if register_model else None
+        mlflow.sklearn.log_model(sk_model=clf, artifact_path="model", registered_model_name=model_reg_name)
 
         print(f"Run completed: ID={run.info.run_id}")
         print(f"Metrics: Accuracy={acc:.4f}, F1={f1:.4f}, Precision={prec:.4f}, Recall={rec:.4f}")

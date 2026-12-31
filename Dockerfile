@@ -1,5 +1,5 @@
 # =============================================================
-# Stage 1: Build Environment & Artifact Generation
+# Stage 1: Install dependencies
 # =============================================================
 FROM python:3.11-slim AS builder
 
@@ -18,12 +18,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY requirements.txt .
 RUN pip install --no-cache-dir --prefix=/install -r requirements.txt
 
-COPY data/ /build/data/
-COPY training/ /build/training/
-
-# Pre-train and serialize model using the authentic repository dataset
-RUN python training/train.py --n-estimators 50 --max-depth 4 --data-path data/raw_data.csv
-
 # =============================================================
 # Stage 2: Minimal Production Runtime
 # =============================================================
@@ -35,7 +29,8 @@ ENV PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     APP_VERSION=1.0.0 \
     ENVIRONMENT=production \
-    MODEL_PATH=/app/training/model.joblib \
+    MLFLOW_HTTP_REQUEST_TIMEOUT=3 \
+    MLFLOW_HTTP_REQUEST_MAX_RETRIES=1 \
     PATH="/install/bin:${PATH}" \
     PYTHONPATH="/install/lib/python3.11/site-packages:${PYTHONPATH}"
 
@@ -45,10 +40,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # Copy installed packages from builder stage
 COPY --from=builder /install /install
-COPY --from=builder /build/training/model.joblib /app/training/model.joblib
-
 COPY api/ /app/api/
-COPY training/ /app/training/
 
 EXPOSE 8000
 
