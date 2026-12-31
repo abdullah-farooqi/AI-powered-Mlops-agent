@@ -126,7 +126,7 @@ def airflow_get_failed_tasks(dag_id: str = "ml_training_pipeline", run_id: Optio
         if not run_id or run_id == "no_runs_recorded":
             return {"status": "success", "dag_id": dag_id, "failed_tasks": [], "note": "No active runs found."}
 
-        url = f"{AIRFLOW_BASE_URL}/dags/{dag_id}/dagRuns/{run_id}/taskInstances"
+        url = f"{AIRFLOW_BASE_URL}/dags/{dag_id}/dagRuns/{quote(run_id, safe='')}/taskInstances"
         resp = requests.get(url, auth=(AIRFLOW_USER, AIRFLOW_PASSWORD), timeout=5)
         if resp.status_code == 200:
             tasks = resp.json().get("task_instances", [])
@@ -157,7 +157,10 @@ def airflow_get_failed_tasks(dag_id: str = "ml_training_pipeline", run_id: Optio
 def airflow_get_task_logs(dag_id: str, run_id: str, task_id: str, try_number: int = 1) -> Dict[str, Any]:
     """Task 3.5: Retrieve task execution logs for failure diagnostics."""
     try:
-        url = f"{AIRFLOW_BASE_URL}/dags/{dag_id}/dagRuns/{run_id}/taskInstances/{task_id}/logs/{try_number}"
+        url = (
+            f"{AIRFLOW_BASE_URL}/dags/{dag_id}/dagRuns/{quote(run_id, safe='')}"
+            f"/taskInstances/{quote(task_id, safe='')}/logs/{try_number}"
+        )
         resp = requests.get(url, auth=(AIRFLOW_USER, AIRFLOW_PASSWORD), timeout=5)
         if resp.status_code == 200:
             return {

@@ -91,6 +91,7 @@ def train_and_log(
     run_name: str = "rf-classifier-run",
     register_model: bool = True,
     airflow_dag_run_id: str = "",
+    save_local_model: bool = True,
 ):
     experiment_name = os.getenv("MLFLOW_EXPERIMENT_NAME", "mlops-model-training")
     tracking_uri = resolve_mlflow_tracking_uri(require_server=register_model)
@@ -148,9 +149,10 @@ def train_and_log(
         if airflow_dag_run_id:
             mlflow.set_tag("airflow_dag_run_id", airflow_dag_run_id)
 
-        # Save model locally
-        os.makedirs("training", exist_ok=True)
-        joblib.dump(clf, "training/model.joblib")
+        # DVC needs a local output; Airflow serves the registry artifact instead.
+        if save_local_model:
+            os.makedirs("training", exist_ok=True)
+            joblib.dump(clf, "training/model.joblib")
 
         # Register to MLflow Model Registry when requested and supported
         model_reg_name = "iris_classifier" if register_model else None

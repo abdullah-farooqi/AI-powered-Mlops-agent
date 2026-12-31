@@ -9,7 +9,7 @@ from pathlib import Path
 import requests
 from mlflow.tracking import MlflowClient
 
-from agent.tools.airflow_tools import airflow_get_dag_run_status, airflow_trigger_dag
+from agent.tools.airflow_tools import airflow_get_dag_run_status, airflow_get_failed_tasks, airflow_trigger_dag
 
 
 def prepare_dataset():
@@ -51,7 +51,9 @@ def wait_for_run(run_id: str, timeout: int):
         if state == "success":
             return
         if state in {"failed", "upstream_failed"}:
-            raise RuntimeError(f"Airflow run {run_id} ended in state {state}")
+            failed = airflow_get_failed_tasks(run_id=run_id)
+            task_ids = [task["task_id"] for task in failed.get("failed_tasks", [])]
+            raise RuntimeError(f"Airflow run {run_id} ended in state {state}; failed tasks: {task_ids}")
         time.sleep(5)
     raise TimeoutError(f"Airflow run {run_id} did not finish within {timeout}s")
 

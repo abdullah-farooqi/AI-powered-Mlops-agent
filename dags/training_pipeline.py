@@ -75,6 +75,7 @@ def train_model(**kwargs):
         run_name="airflow-automated-run",
         register_model=True,
         airflow_dag_run_id=kwargs.get("run_id", ""),
+        save_local_model=False,
     )
     logger.info(f"Training completed successfully. Run ID: {run_id}")
     ti = kwargs.get("ti")

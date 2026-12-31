@@ -20,7 +20,9 @@ def registered_run(tmp_path, monkeypatch):
     monkeypatch.setenv("MLFLOW_TRACKING_URI", uri)
     monkeypatch.chdir(tmp_path)
     data = Path(__file__).resolve().parent / "fixtures" / "raw_data.csv"
-    run_id = train_and_log(data_path=str(data), register_model=True, airflow_dag_run_id="manual__test")
+    run_id = train_and_log(data_path=str(data), register_model=True,
+                           airflow_dag_run_id="manual__test", save_local_model=False)
+    assert not (tmp_path / "training" / "model.joblib").exists()
     return uri, run_id
 
 
