@@ -13,7 +13,6 @@ def fix_quality_gate():
     run_id = train_and_log(
         n_estimators=50,
         max_depth=4,
-        data_path="data/raw_data.csv",
         run_name="recovered-quality-gate-run",
         register_model=True,
     )

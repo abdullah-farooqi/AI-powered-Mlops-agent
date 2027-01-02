@@ -4,7 +4,7 @@ import os
 
 from cryptography.fernet import Fernet
 
-PROVIDERS = {"openai", "gemini", "anthropic"}
+PROVIDERS = ("openai", "gemini", "anthropic")
 
 
 def cipher() -> Fernet:

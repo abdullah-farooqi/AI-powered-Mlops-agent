@@ -20,8 +20,16 @@ spec:
         prometheus.io/scrape: "true"
         prometheus.io/port: "8000"
     spec:
+      volumes:
+      - name: pipeline
+        configMap:
+          name: mlops-pipeline
       containers:
       - name: inference-service
+        volumeMounts:
+        - name: pipeline
+          mountPath: /etc/mlops
+          readOnly: true
         image: mlops-prediction-api:1.0.0
         imagePullPolicy: IfNotPresent
         ports:

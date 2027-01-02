@@ -1,11 +1,12 @@
-import os
 from datetime import datetime, timezone
 from typing import Dict, Any, Optional
 from kubernetes import client, config
+from training.runtime import NATIVE
 
-ALLOWED_NAMESPACE = os.getenv("ALLOWED_NAMESPACE", "mlops-app")
+ALLOWED_NAMESPACE = NATIVE.namespace
 ALLOWED_ACTIONS = {"restart", "scale"}
-ALLOWED_DEPLOYMENT = "mlops-prediction-deployment"
+ALLOWED_DEPLOYMENT = NATIVE.deployment
+MIN_REPLICAS, MAX_REPLICAS = 1, 10
 
 
 def _get_k8s_clients():
@@ -31,6 +32,17 @@ def _check_namespace(namespace: str) -> Optional[Dict[str, Any]]:
     return None
 
 
+def _selected_pods(core_api, apps_api, namespace):
+    deployment = apps_api.read_namespaced_deployment(
+        name=ALLOWED_DEPLOYMENT, namespace=namespace, _request_timeout=5)
+    selector = deployment.spec.selector
+    if not selector.match_labels or selector.match_expressions:
+        raise ValueError("Serving pod selector must use matchLabels")
+    labels = ",".join(f"{key}={value}" for key, value in selector.match_labels.items())
+    pods = core_api.list_namespaced_pod(namespace=namespace, label_selector=labels, _request_timeout=5)
+    return deployment, pods.items
+
+
 def k8s_list_pods_and_deployments(namespace: str = ALLOWED_NAMESPACE) -> Dict[str, Any]:
     """Task 4.1: List application Pods and Deployments in the approved namespace."""
     ns_error = _check_namespace(namespace)
@@ -39,11 +51,10 @@ def k8s_list_pods_and_deployments(namespace: str = ALLOWED_NAMESPACE) -> Dict[st
 
     try:
         core_api, apps_api = _get_k8s_clients()
-        pods = core_api.list_namespaced_pod(namespace=namespace, _request_timeout=5)
-        deps = apps_api.list_namespaced_deployment(namespace=namespace, _request_timeout=5)
+        deployment, pods = _selected_pods(core_api, apps_api, namespace)
 
         pod_list = []
-        for p in pods.items:
+        for p in pods:
             restarts = sum(cs.restart_count for cs in p.status.container_statuses or [])
             ready = all(cs.ready for cs in p.status.container_statuses or []) if p.status.container_statuses else False
             pod_list.append(
@@ -56,18 +67,13 @@ def k8s_list_pods_and_deployments(namespace: str = ALLOWED_NAMESPACE) -> Dict[st
                 }
             )
 
-        dep_list = []
-        for d in deps.items:
-            container = d.spec.template.spec.containers[0]
-            dep_list.append(
-                {
-                    "name": d.metadata.name,
-                    "image": container.image,
-                    "desired_replicas": d.spec.replicas,
-                    "ready_replicas": d.status.ready_replicas or 0,
-                    "updated_replicas": d.status.updated_replicas or 0,
-                }
-            )
+        container = next(c for c in deployment.spec.template.spec.containers if c.name == NATIVE.container)
+        dep_list = [{
+            "name": deployment.metadata.name, "image": container.image,
+            "desired_replicas": deployment.spec.replicas,
+            "ready_replicas": deployment.status.ready_replicas or 0,
+            "updated_replicas": deployment.status.updated_replicas or 0,
+        }]
 
         return {
             "status": "success",
@@ -90,7 +96,15 @@ def k8s_get_pod_status_and_logs(
         return ns_error
 
     try:
-        core_api, _ = _get_k8s_clients()
+        core_api, apps_api = _get_k8s_clients()
+        _, selected = _selected_pods(core_api, apps_api, namespace)
+        names = {pod.metadata.name for pod in selected}
+        if pod_name == "auto":
+            if not names:
+                return {"status": "error", "error": "No serving pods found"}
+            pod_name = sorted(names)[0]
+        if pod_name not in names:
+            return {"status": "denied", "error": "Pod is outside the configured serving deployment"}
         pod = core_api.read_namespaced_pod(name=pod_name, namespace=namespace, _request_timeout=5)
         logs = core_api.read_namespaced_pod_log(
             name=pod_name, namespace=namespace, tail_lines=tail_lines, _request_timeout=5
@@ -139,11 +153,17 @@ def k8s_list_events(namespace: str = ALLOWED_NAMESPACE, warning_only: bool = Tru
         return ns_error
 
     try:
-        core_api, _ = _get_k8s_clients()
+        core_api, apps_api = _get_k8s_clients()
+        _, pods = _selected_pods(core_api, apps_api, namespace)
+        pod_names = {pod.metadata.name for pod in pods}
         events = core_api.list_namespaced_event(namespace=namespace, _request_timeout=5)
         extracted = []
         for e in events.items:
             if warning_only and e.type != "Warning":
+                continue
+            obj = e.involved_object
+            if not ((obj.kind == "Pod" and obj.name in pod_names)
+                    or (obj.kind == "Deployment" and obj.name == ALLOWED_DEPLOYMENT)):
                 continue
             extracted.append(
                 {
@@ -175,11 +195,11 @@ def k8s_diagnose_unhealthy_pods(namespace: str = ALLOWED_NAMESPACE) -> Dict[str,
         return ns_error
 
     try:
-        core_api, _ = _get_k8s_clients()
-        pods = core_api.list_namespaced_pod(namespace=namespace, _request_timeout=5)
+        core_api, apps_api = _get_k8s_clients()
+        _, pods = _selected_pods(core_api, apps_api, namespace)
         unhealthy = []
 
-        for p in pods.items:
+        for p in pods:
             issues = []
             if p.status.phase != "Running":
                 issues.append(f"Pod phase is '{p.status.phase}'")
@@ -221,31 +241,36 @@ def k8s_diagnose_unhealthy_pods(namespace: str = ALLOWED_NAMESPACE) -> Dict[str,
 
 
 def k8s_get_deployed_version(
-    namespace: str = ALLOWED_NAMESPACE, deployment_name: str = "mlops-prediction-deployment"
+    namespace: str = ALLOWED_NAMESPACE, deployment_name: str = ALLOWED_DEPLOYMENT
 ) -> Dict[str, Any]:
     """Task 4.5: Report currently deployed application version, image tag, and ConfigMap configuration."""
     ns_error = _check_namespace(namespace)
     if ns_error:
         return ns_error
+    if deployment_name != ALLOWED_DEPLOYMENT:
+        return {"status": "denied", "error": "Deployment is outside the approved target."}
 
     try:
         core_api, apps_api = _get_k8s_clients()
         dep = apps_api.read_namespaced_deployment(name=deployment_name, namespace=namespace, _request_timeout=5)
-        container = dep.spec.template.spec.containers[0]
+        container = next(c for c in dep.spec.template.spec.containers if c.name == NATIVE.container)
+        annotations = dep.spec.template.metadata.annotations or {}
 
         # Read ConfigMap for application metadata; model version is pinned on the pod template.
         config_data = {}
         try:
-            cm = core_api.read_namespaced_config_map(
-                name="mlops-prediction-config", namespace=namespace, _request_timeout=5
-            )
-            config_data = cm.data or {}
+            if NATIVE.config_map:
+                cm = core_api.read_namespaced_config_map(
+                    name=NATIVE.config_map, namespace=namespace, _request_timeout=5
+                )
+                config_data = cm.data or {}
         except Exception:
             pass
 
         return {
             "status": "success",
             "deployment": deployment_name,
+            "namespace": namespace,
             "image": container.image,
             "image_tag": container.image.split(":")[-1] if ":" in container.image else "latest",
             "desired_replicas": dep.spec.replicas,
@@ -254,7 +279,8 @@ def k8s_get_deployed_version(
             "model_version": next(
                 (item.value for item in (container.env or []) if item.name == "MODEL_VERSION"), "unknown"
             ),
-            "environment": config_data.get("ENVIRONMENT", "production"),
+            "previous_model_version": annotations.get("mlops.example/previous-version") or None,
+            "environment": config_data.get("ENVIRONMENT", "unknown"),
         }
     except Exception as e:
         return {"status": "error", "error": f"Failed reading deployment version: {str(e)}"}
@@ -263,7 +289,7 @@ def k8s_get_deployed_version(
 def k8s_execute_cluster_action(
     action: str,
     namespace: str = ALLOWED_NAMESPACE,
-    deployment_name: str = "mlops-prediction-deployment",
+    deployment_name: str = ALLOWED_DEPLOYMENT,
     replicas: Optional[int] = None,
     confirmed: bool = False,
 ) -> Dict[str, Any]:
@@ -271,7 +297,7 @@ def k8s_execute_cluster_action(
     Safety Guarded Cluster Mutation Tool:
     Performs real cluster modifications (rollout restart or replica scaling) via Kubernetes API.
     STRICT SAFETY CONTROLS:
-    1. Restricted strictly to approved namespace 'mlops-app'.
+    1. Restricted strictly to the configured namespace.
     2. Restricted to approved action list {'restart', 'scale'}.
     3. Requires explicit confirmation (confirmed=True) before executing mutation.
     """
@@ -287,9 +313,8 @@ def k8s_execute_cluster_action(
             "status": "denied",
             "error": f"Unauthorized action '{action}'. Permitted cluster actions: {ALLOWED_ACTIONS}",
         }
-    if action_lower == "scale" and (isinstance(replicas, bool) or replicas is not None
-                                    and (not isinstance(replicas, int) or not 1 <= replicas <= 10)):
-        return {"status": "denied", "error": "Replicas must be an integer between 1 and 10."}
+    if action_lower == "scale" and (type(replicas) is not int or not MIN_REPLICAS <= replicas <= MAX_REPLICAS):
+        return {"status": "denied", "error": f"Replicas must be an integer between {MIN_REPLICAS} and {MAX_REPLICAS}."}
 
     if not confirmed:
         return {
@@ -324,7 +349,7 @@ def k8s_execute_cluster_action(
             }
 
         elif action_lower == "scale":
-            target_replicas = replicas if replicas is not None else 2
+            target_replicas = replicas
             patch_body = {"spec": {"replicas": target_replicas}}
             apps_api.patch_namespaced_deployment(
                 name=deployment_name, namespace=namespace, body=patch_body, _request_timeout=10

@@ -41,6 +41,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # Copy installed packages from builder stage
 COPY --from=builder /install /install
 COPY api/ /app/api/
+COPY training/__init__.py training/contract.py training/runtime.py /app/training/
 
 EXPOSE 8000
 

@@ -1,6 +1,6 @@
 {
-  "title": "Iris inference",
-  "uid": "iris-inference",
+  "title": "Model inference",
+  "uid": "mlops-inference",
   "schemaVersion": 40,
   "version": 1,
   "panels": [

@@ -1,5 +1,5 @@
 groups:
-  - name: iris-serving
+  - name: model-serving
     rules:
       - alert: InferenceUnavailable
         expr: up{job="inference"} == 0

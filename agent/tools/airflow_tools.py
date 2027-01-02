@@ -1,5 +1,6 @@
 import os
 from urllib.parse import quote
+from training.runtime import NATIVE
 from typing import Dict, Any, Optional
 import requests
 
@@ -15,7 +16,8 @@ if not _raw_base.endswith("/api/v1"):
 else:
     AIRFLOW_BASE_URL = _raw_base
 
-APPROVED_DAGS = {"ml_training_pipeline"}
+TRAINING_DAG = NATIVE.dag_id
+APPROVED_DAGS = {TRAINING_DAG}
 
 
 def airflow_list_dags() -> Dict[str, Any]:
@@ -35,7 +37,7 @@ def airflow_list_dags() -> Dict[str, Any]:
         return {"status": "error", "error": f"Airflow service unavailable at '{AIRFLOW_BASE_URL}': {str(e)}"}
 
 
-def airflow_get_dag_run_status(dag_id: str = "ml_training_pipeline", run_id: Optional[str] = None) -> Dict[str, Any]:
+def airflow_get_dag_run_status(dag_id: str = TRAINING_DAG, run_id: Optional[str] = None) -> Dict[str, Any]:
     """
     Task 3.2: Retrieve latest DAG run status sorted by execution date.
     Extracts run state, start date, end date, and execution metadata.
@@ -77,7 +79,7 @@ def airflow_get_dag_run_status(dag_id: str = "ml_training_pipeline", run_id: Opt
 
 
 def airflow_trigger_dag(
-    dag_id: str = "ml_training_pipeline", conf: Optional[Dict[str, Any]] = None, confirmed: bool = False
+    dag_id: str = TRAINING_DAG, conf: Optional[Dict[str, Any]] = None, confirmed: bool = False
 ) -> Dict[str, Any]:
     """
     Task 3.3: Trigger an approved training DAG.
@@ -114,7 +116,7 @@ def airflow_trigger_dag(
         return {"status": "error", "error": f"Failed to trigger DAG: {str(e)}"}
 
 
-def airflow_get_failed_tasks(dag_id: str = "ml_training_pipeline", run_id: Optional[str] = None) -> Dict[str, Any]:
+def airflow_get_failed_tasks(dag_id: str = TRAINING_DAG, run_id: Optional[str] = None) -> Dict[str, Any]:
     """Task 3.4: Identify failed task instances with detailed execution try counts."""
     try:
         if not run_id:

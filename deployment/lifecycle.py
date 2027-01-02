@@ -7,15 +7,15 @@ import time
 import requests
 from mlflow.tracking import MlflowClient
 
-from agent.tools.kubernetes_tools import ALLOWED_NAMESPACE, _get_k8s_clients
+from agent.tools.kubernetes_tools import ALLOWED_DEPLOYMENT, ALLOWED_NAMESPACE, _get_k8s_clients
+from training.runtime import NATIVE
 
-DEPLOYMENT = "mlops-prediction-deployment"
-MODEL_NAME = "iris_classifier"
-SAMPLE = [5.1, 3.5, 1.4, 0.2]
+DEPLOYMENT = ALLOWED_DEPLOYMENT
+MODEL_NAME = NATIVE.model_name
 
 
 def _environment(deployment):
-    container = next((c for c in deployment.spec.template.spec.containers if c.name == "inference-service"), None)
+    container = next((c for c in deployment.spec.template.spec.containers if c.name == NATIVE.container), None)
     if container is None:
         raise RuntimeError("Inference container is missing from deployment")
     return {item.name: item.value for item in (container.env or [])}
@@ -27,7 +27,7 @@ def _patch(apps, version, tracking_uri, previous_version, previous_uri):
             "mlops.example/previous-version": previous_version or "",
             "mlops.example/previous-tracking-uri": previous_uri or "",
         }},
-        "spec": {"containers": [{"name": "inference-service", "env": [
+        "spec": {"containers": [{"name": NATIVE.container, "env": [
             {"name": "MODEL_VERSION", "value": version},
             {"name": "MLFLOW_TRACKING_URI", "value": tracking_uri},
         ]}]},
@@ -57,12 +57,17 @@ def _verify_api(base_url, version, deadline):
         try:
             ready = requests.get(f"{base_url}/ready", timeout=5)
             meta = requests.get(f"{base_url}/version", timeout=5)
-            prediction = requests.post(f"{base_url}/predict", json={"features": SAMPLE}, timeout=5)
+            prediction = requests.post(f"{base_url}/predict", json={"features": NATIVE.probe}, timeout=5)
             if (ready.status_code == 200 and ready.json().get("model_version") == version
                     and meta.status_code == 200 and meta.json().get("model_version") == version
+                    and meta.json().get("pipeline_id") == NATIVE.id and meta.json().get("model_name") == MODEL_NAME
                     and prediction.status_code == 200
-                    and prediction.json().get("model_version") == version
-                    and isinstance(prediction.json().get("prediction"), int)):
+                    and prediction.json().get("model_version") == version):
+                outcome = prediction.json().get("prediction")
+                if (type(outcome) is not int if NATIVE.task == "classification"
+                        else type(outcome) not in (int, float)):
+                    raise ValueError("Served prediction has the wrong type")
+                NATIVE.outcome(outcome)
                 return
             last_error = f"ready={ready.status_code}, version={meta.status_code}, predict={prediction.status_code}"
         except (requests.RequestException, ValueError) as exc:
@@ -95,6 +100,8 @@ def switch_model(action, tracking_uri, pod_tracking_uri, api_url, approved=False
         candidate = registry.get_model_version_by_alias(MODEL_NAME, "candidate")
         if candidate.status != "READY":
             raise RuntimeError(f"Candidate model version is not ready: {candidate.status}")
+        if registry.get_run(candidate.run_id).data.tags.get("pipeline_id") != NATIVE.id:
+            raise ValueError("Candidate version belongs to another pipeline")
         version = str(candidate.version)
         target_uri = pod_tracking_uri
     else:
@@ -106,6 +113,8 @@ def switch_model(action, tracking_uri, pod_tracking_uri, api_url, approved=False
         previous = registry.get_model_version(MODEL_NAME, version)
         if previous.status != "READY":
             raise RuntimeError(f"Previous model version is not ready: {previous.status}")
+        if registry.get_run(previous.run_id).data.tags.get("pipeline_id") != NATIVE.id:
+            raise ValueError("Previous version belongs to another pipeline")
     if version == old_version and target_uri == old_uri:
         raise ValueError(f"Version {version} is already deployed")
     if expected_version is not None and version != str(expected_version):

@@ -5,14 +5,28 @@ import os
 from contextlib import contextmanager
 from typing import TypedDict
 
-from agent.tools.airflow_tools import airflow_get_dag_run_status, airflow_trigger_dag
-from agent.tools.dvc_tools import dvc_check_tracked_changes
-from agent.tools.kubernetes_tools import (ALLOWED_NAMESPACE, k8s_execute_cluster_action,
+from agent.tools.airflow_tools import TRAINING_DAG, airflow_get_dag_run_status, airflow_trigger_dag
+from agent.tools.dvc_tools import dvc_dataset_status
+from agent.tools.kubernetes_tools import (ALLOWED_NAMESPACE, MIN_REPLICAS, MAX_REPLICAS, k8s_execute_cluster_action,
                                           k8s_list_pods_and_deployments, _get_k8s_clients)
 from agent.tools.mlflow_tools import mlflow_get_best_run
-from deployment.lifecycle import _wait_rollout, switch_model
+from deployment.lifecycle import DEPLOYMENT, MODEL_NAME, _wait_rollout, switch_model
 from control.providers import chat, cipher
 from control.storage import ControlStore, digest
+
+SERVING_TARGET = {"namespace": ALLOWED_NAMESPACE, "deployment": DEPLOYMENT}
+ACTION_TEMPLATES = {
+    "airflow_trigger_dag": {"dag_id": TRAINING_DAG},
+    "k8s_restart": SERVING_TARGET,
+    "k8s_scale": SERVING_TARGET,
+    "deploy": {**SERVING_TARGET, "model_name": MODEL_NAME},
+    "rollback": {**SERVING_TARGET, "model_name": MODEL_NAME},
+}
+
+
+def model_changes_configured() -> bool:
+    return (os.getenv("POD_MLFLOW_TRACKING_URI", "").startswith(("http://", "https://"))
+            and os.getenv("K8S_INFERENCE_URL", "").startswith(("http://", "https://")))
 
 
 class State(TypedDict, total=False):
@@ -20,6 +34,7 @@ class State(TypedDict, total=False):
     user_id: str
     provider: str
     evidence: dict
+    evidence_digest: str
     diagnosis: str
     proposal: dict | None
     outcome: dict
@@ -28,10 +43,10 @@ class State(TypedDict, total=False):
 def collect_evidence() -> dict:
     """Only explicitly selected read-only fields can leave the infrastructure boundary."""
     checks = (
-        ("serving", k8s_list_pods_and_deployments, ("pods", "deployments")),
-        ("pipeline", airflow_get_dag_run_status, ("state", "run_id", "start_date")),
-        ("tracked_dataset", dvc_check_tracked_changes, ("data_has_changed",)),
-        ("training", mlflow_get_best_run, ("best_run_id", "best_metric_value")),
+        ("serving", k8s_list_pods_and_deployments, ("pods", "deployments", "namespace")),
+        ("pipeline", airflow_get_dag_run_status, ("dag_id", "state", "run_id", "start_date", "end_date")),
+        ("tracked_dataset", dvc_dataset_status, ("data_has_changed",)),
+        ("training", mlflow_get_best_run, ("best_run_id", "best_metric_value", "target_metric")),
     )
     evidence = {}
     for name, fn, fields in checks:
@@ -45,22 +60,23 @@ def collect_evidence() -> dict:
 
 
 def allowed_action(action: dict) -> bool:
-    if action == {"tool": "airflow_trigger_dag", "dag_id": "ml_training_pipeline"}:
-        return True
-    if action == {"tool": "k8s_restart", "namespace": ALLOWED_NAMESPACE,
-                  "deployment": "mlops-prediction-deployment"}:
-        return True
-    if action.get("tool") == "k8s_scale" and action == {
-            "tool": "k8s_scale", "namespace": ALLOWED_NAMESPACE,
-            "deployment": "mlops-prediction-deployment", "replicas": action.get("replicas")}:
-        replicas = action["replicas"]
-        return isinstance(replicas, int) and not isinstance(replicas, bool) and 1 <= replicas <= 10
-    if action.get("tool") in {"deploy", "rollback"} and action == {
-            "tool": action["tool"], "namespace": ALLOWED_NAMESPACE,
-            "deployment": "mlops-prediction-deployment", "model_name": "iris_classifier",
-            "model_version": action.get("model_version")}:
-        return isinstance(action["model_version"], str) and action["model_version"].isdecimal()
-    return False
+    tool = action.get("tool")
+    if not isinstance(tool, str) or tool not in ACTION_TEMPLATES:
+        return False
+    expected = {"tool": tool, **ACTION_TEMPLATES[tool]}
+    if tool == "k8s_scale":
+        replicas = action.get("replicas")
+        if type(replicas) is not int or not MIN_REPLICAS <= replicas <= MAX_REPLICAS:
+            return False
+        expected["replicas"] = replicas
+    if tool in {"deploy", "rollback"}:
+        if not model_changes_configured():
+            return False
+        version = action.get("model_version")
+        if not isinstance(version, str) or not version.isascii() or not version.isdecimal() or version.startswith("0"):
+            return False
+        expected["model_version"] = version
+    return action == expected
 
 
 def plan_action(evidence: dict) -> dict | None:
@@ -68,11 +84,10 @@ def plan_action(evidence: dict) -> dict | None:
     if serving.get("status") == "ok":
         pods = serving.get("pods")
         if pods and any(not pod.get("ready") for pod in pods):
-            return {"tool": "k8s_restart", "namespace": ALLOWED_NAMESPACE,
-                    "deployment": "mlops-prediction-deployment"}
+            return {"tool": "k8s_restart", **SERVING_TARGET}
     drift = evidence.get("drift", {})
     if drift.get("status") == "drift_detected":
-        return {"tool": "airflow_trigger_dag", "dag_id": "ml_training_pipeline"}
+        return {"tool": "airflow_trigger_dag", "dag_id": TRAINING_DAG}
     return None
 
 
@@ -141,6 +156,8 @@ def graph_for(store: ControlStore):
 
     def collect(state: State) -> State:
         record = store.incident(state["incident_id"])
+        if record["status"] != "open" or digest(record["evidence"]) != state["evidence_digest"]:
+            raise ValueError("Incident changed. Review the current evidence before diagnosis.")
         return {"evidence": record["evidence"]}
 
     def diagnose(state: State) -> State:
@@ -152,13 +169,13 @@ def graph_for(store: ControlStore):
                   "State uncertainty explicitly. Do not request infrastructure mutations.\n"
                   + json.dumps(state["evidence"], sort_keys=True))
         diagnosis = chat(state["provider"], key, prompt)[:4000]
-        store.set_diagnosis(state["incident_id"], diagnosis, state["user_id"])
+        store.set_diagnosis(state["incident_id"], diagnosis, state["user_id"], state["evidence"], state["provider"])
         return {"diagnosis": diagnosis}
 
     def propose(state: State) -> State:
         action = plan_action(state["evidence"])
         if action:
-            store.propose(state["incident_id"], action, state["user_id"])
+            store.propose(state["incident_id"], action, state["user_id"], state["diagnosis"])
         return {"proposal": action}
 
     def approval(state: State) -> State:

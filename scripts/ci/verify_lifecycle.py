@@ -3,26 +3,27 @@
 import os
 import subprocess
 import time
-import hashlib
 from pathlib import Path
 
 import requests
 from mlflow.tracking import MlflowClient
 
 from agent.tools.airflow_tools import airflow_get_dag_run_status, airflow_get_failed_tasks, airflow_trigger_dag
+from training.lifecycle import enforce_quality
+from training.runtime import NATIVE
 
 
 def prepare_dataset():
-    fixture = Path("tests/fixtures/raw_data.csv").read_bytes()
-    pointer = Path("data/raw_data.csv.dvc").read_text()
-    expected = next((line.split("md5:", 1)[1].strip() for line in pointer.splitlines() if "md5:" in line), None)
-    if not expected or hashlib.md5(fixture).hexdigest() != expected:
-        raise AssertionError("CI dataset fixture does not match the DVC pointer")
-    path = Path("data/raw_data.csv")
+    fixture_path = os.getenv("CI_DATA_FIXTURE")
+    if not fixture_path:
+        raise ValueError("CI_DATA_FIXTURE must name the isolated integration dataset")
+    fixture = Path(fixture_path).read_bytes()
+    path = Path(os.getenv("CI_DATA_TARGET", NATIVE.data_path))
     if path.exists():
         if path.read_bytes() != fixture:
-            raise AssertionError("Existing dataset differs from the DVC-tracked CI fixture")
+            raise AssertionError("Existing dataset differs from the CI fixture; refusing to overwrite it")
     else:
+        path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(fixture)
 
 
@@ -43,10 +44,15 @@ def wait_for_http(url: str, timeout: int):
 
 def wait_for_run(run_id: str, timeout: int):
     deadline = time.monotonic() + timeout
+    last_error = "no response"
     while time.monotonic() < deadline:
         result = airflow_get_dag_run_status(run_id=run_id)
         if result.get("status") == "error":
-            raise RuntimeError(f"Airflow run lookup failed: {result['error']}")
+            last_error = result["error"]
+            if "(401)" in last_error or "(403)" in last_error:
+                raise RuntimeError(f"Airflow run lookup denied: {last_error}")
+            time.sleep(5)
+            continue
         state = result.get("state")
         if state == "success":
             return
@@ -55,7 +61,7 @@ def wait_for_run(run_id: str, timeout: int):
             task_ids = [task["task_id"] for task in failed.get("failed_tasks", [])]
             raise RuntimeError(f"Airflow run {run_id} ended in state {state}; failed tasks: {task_ids}")
         time.sleep(5)
-    raise TimeoutError(f"Airflow run {run_id} did not finish within {timeout}s")
+    raise TimeoutError(f"Airflow run {run_id} did not finish within {timeout}s: {last_error}")
 
 
 def main():
@@ -66,16 +72,18 @@ def main():
     wait_for_http(f"{tracking_uri}/health", 180)
     wait_for_http(f"{airflow_url}/health", 600)
 
-    trigger = airflow_trigger_dag(confirmed=True)
-    if trigger.get("status") != "success" or not trigger.get("run_id"):
-        raise RuntimeError(f"Airflow trigger failed: {trigger}")
-    run_id = trigger["run_id"]
+    run_id = os.getenv("CI_RUN_ID")
+    if not run_id:
+        trigger = airflow_trigger_dag(confirmed=True)
+        if trigger.get("status") != "success" or not trigger.get("run_id"):
+            raise RuntimeError(f"Airflow trigger failed: {trigger}")
+        run_id = trigger["run_id"]
     wait_for_run(run_id, 600)
 
     registry = MlflowClient(tracking_uri=tracking_uri)
-    candidate = registry.get_model_version_by_alias("iris_classifier", "candidate")
+    candidate = registry.get_model_version_by_alias(NATIVE.model_name, "candidate")
     version = str(candidate.version)
-    experiment = registry.get_experiment_by_name("mlops-model-training")
+    experiment = registry.get_experiment_by_name(NATIVE.experiment)
     if experiment is None:
         raise AssertionError("Training experiment was not created")
     matching_runs = [
@@ -84,9 +92,10 @@ def main():
     ]
     if len(matching_runs) != 1 or candidate.run_id != matching_runs[0].info.run_id or candidate.status != "READY":
         raise AssertionError("Candidate version does not match the successful Airflow run")
-    f1 = matching_runs[0].data.metrics.get("f1_score", 0)
-    if f1 < 0.75:
-        raise AssertionError(f"Candidate F1 {f1} is below the quality gate")
+    score = matching_runs[0].data.metrics.get(NATIVE.metric)
+    if score is None:
+        raise AssertionError(f"Candidate run is missing {NATIVE.metric}")
+    enforce_quality(score)
 
     env = os.environ.copy()
     env["MODEL_VERSION"] = version
@@ -97,15 +106,22 @@ def main():
     ready = wait_for_http(f"{api_url}/ready", 180)
     metadata = requests.get(f"{api_url}/version", timeout=5)
     prediction = requests.post(
-        f"{api_url}/predict", json={"features": [5.1, 3.5, 1.4, 0.2]}, timeout=5,
+        f"{api_url}/predict", json={"features": NATIVE.probe}, timeout=5,
     )
-    invalid = requests.post(f"{api_url}/predict", json={"features": [1, 2, 3]}, timeout=5)
-    invalid_value = requests.post(f"{api_url}/predict", json={"features": [True, 2, 3, 4]}, timeout=5)
+    invalid = requests.post(f"{api_url}/predict", json={"features": NATIVE.probe[:-1]}, timeout=5)
+    wrong_type = [*NATIVE.probe]
+    wrong_type[0] = True if NATIVE.features[0].kind == "number" else 123
+    invalid_value = requests.post(f"{api_url}/predict", json={"features": wrong_type}, timeout=5)
+    served = prediction.json() if prediction.status_code == 200 else {}
+    served_outcome = served.get("prediction")
+    valid_outcome = (type(served_outcome) is int if NATIVE.task == "classification"
+                     else type(served_outcome) in (int, float))
     if not (ready.json().get("model_version") == version
             and metadata.status_code == 200 and metadata.json().get("model_version") == version
-            and prediction.status_code == 200 and prediction.json().get("model_version") == version
-            and prediction.json().get("prediction_id")
-            and isinstance(prediction.json().get("prediction"), int)
+            and metadata.json().get("pipeline_id") == NATIVE.id
+            and metadata.json().get("model_name") == NATIVE.model_name
+            and prediction.status_code == 200 and served.get("model_version") == version
+            and served.get("prediction_id") and valid_outcome
             and invalid.status_code == invalid_value.status_code == 422):
         raise AssertionError("Containerized API did not serve the exact promoted version or reject invalid input")
     metrics = requests.get(f"{api_url}/metrics", timeout=5)
@@ -126,7 +142,8 @@ def main():
     restored = wait_for_http(f"{api_url}/ready", 120)
     if restored.json().get("model_version") != version:
         raise AssertionError("API did not restore the verified registry version")
-    print(f"Verified Airflow run {run_id}, MLflow version {version}, F1 {f1:.4f}, inference and fail-closed startup")
+    print(f"Verified Airflow run {run_id}, MLflow version {version}, "
+          f"{NATIVE.metric} {score:.4f}, inference and fail-closed startup")
 
 
 if __name__ == "__main__":

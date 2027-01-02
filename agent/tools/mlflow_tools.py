@@ -1,7 +1,9 @@
 import os
+import math
 from typing import Dict, Any, List, Optional
 import mlflow
 from mlflow.tracking import MlflowClient
+from training.runtime import NATIVE
 
 
 def _get_client() -> MlflowClient:
@@ -14,7 +16,7 @@ def _get_client() -> MlflowClient:
 
 
 def mlflow_list_experiments_and_runs(
-    experiment_name: str = "mlops-model-training", max_results: int = 5
+    experiment_name: str = NATIVE.experiment, max_results: int = 5
 ) -> Dict[str, Any]:
     """Task 2.1: List experiments and recent training runs with metrics."""
     try:
@@ -74,17 +76,17 @@ def mlflow_get_run_details(run_id: str) -> Dict[str, Any]:
 
 
 def mlflow_get_best_run(
-    experiment_name: str = "mlops-model-training",
-    metric_name: str = "f1_score",
-    mode: str = "max",
-    min_accuracy: float = 0.70,
+    experiment_name: str = NATIVE.experiment,
+    metric_name: str = NATIVE.metric,
+    mode: str = NATIVE.metric_mode,
 ) -> Dict[str, Any]:
     """
     Task 2.3: Identify best run according to a specified evaluation metric.
-    Enforces quality gate: run status must be FINISHED, checks secondary metrics (accuracy),
-    and explains why highest F1 alone does not guarantee production readiness.
+    Enforces the configured quality gate for finished runs of the active pipeline.
     """
     try:
+        if mode not in {"min", "max"}:
+            return {"status": "error", "error": "mode must be min or max"}
         client = _get_client()
         exp = client.get_experiment_by_name(experiment_name)
         if not exp:
@@ -95,7 +97,8 @@ def mlflow_get_best_run(
             return {"status": "error", "error": f"No runs found in experiment '{experiment_name}'."}
 
         # Filter strictly for FINISHED runs containing the evaluation metric
-        valid_runs = [r for r in runs if r.info.status == "FINISHED" and metric_name in r.data.metrics]
+        valid_runs = [r for r in runs if r.info.status == "FINISHED" and metric_name in r.data.metrics
+                      and math.isfinite(r.data.metrics[metric_name])]
         if not valid_runs:
             return {
                 "status": "error",
@@ -107,21 +110,22 @@ def mlflow_get_best_run(
         best_run = sorted_runs[0]
         metrics = best_run.data.metrics
 
-        # Candidate assessment
-        passes_secondary_gate = metrics.get("accuracy", 0.0) >= min_accuracy
+        score = metrics[metric_name]
+        passes_quality_gate = (metric_name == NATIVE.metric and mode == NATIVE.metric_mode
+                               and (score >= NATIVE.quality_threshold if mode == "max"
+                                    else 0 <= score <= NATIVE.quality_threshold))
         has_provenance = "dvc_data_hash" in best_run.data.tags and "git_commit" in best_run.data.tags
 
         notes = []
-        if not passes_secondary_gate:
-            notes.append(f"Warning: Accuracy ({metrics.get('accuracy')}) is below minimum threshold ({min_accuracy}).")
+        if not passes_quality_gate:
+            notes.append("The run did not meet the configured quality criteria.")
         if not has_provenance:
             notes.append("Warning: Run lacks complete DVC data hash and Git commit provenance tags.")
         if not notes:
             notes.append("Model candidate satisfies performance gates and contains full reproducibility tags.")
 
         notes.append(
-            "Note: Top F1 alone does not guarantee production readiness; "
-            "must correlate with live Kubernetes probes and drift."
+            "Check live serving readiness and drift alongside the training score."
         )
 
         return {
@@ -134,7 +138,7 @@ def mlflow_get_best_run(
             "dvc_data_version": best_run.data.tags.get("dvc_data_version", "unknown"),
             "dvc_data_hash": best_run.data.tags.get("dvc_data_hash", "unknown"),
             "git_commit": best_run.data.tags.get("git_commit", "unknown"),
-            "production_ready_candidate": passes_secondary_gate and has_provenance,
+            "production_ready_candidate": passes_quality_gate and has_provenance,
             "evaluation_assessment": " ".join(notes),
         }
     except Exception as e:
@@ -143,7 +147,7 @@ def mlflow_get_best_run(
 
 def mlflow_compare_runs(
     run_ids: Optional[List[str]] = None,
-    experiment_name: str = "mlops-model-training",
+    experiment_name: str = NATIVE.experiment,
     last_n: int = 5,
     metric_names: Optional[List[str]] = None,
 ) -> Dict[str, Any]:
@@ -153,7 +157,8 @@ def mlflow_compare_runs(
     """
     try:
         client = _get_client()
-        metrics_to_compare = metric_names or ["f1_score", "accuracy", "precision", "recall"]
+        metrics_to_compare = metric_names or (["f1_score", "accuracy", "precision", "recall"]
+                                              if NATIVE.task == "classification" else ["mae", "rmse"])
         runs_to_eval = []
 
         if run_ids:
@@ -180,8 +185,7 @@ def mlflow_compare_runs(
                 {
                     "run_id": r.info.run_id,
                     "status": r.info.status,
-                    "f1_score": r.data.metrics.get("f1_score"),
-                    "accuracy": r.data.metrics.get("accuracy"),
+                    "score": r.data.metrics.get(NATIVE.metric),
                     "metrics": extracted_metrics,
                     "params": r.data.params,
                     "dvc_version": r.data.tags.get("dvc_data_version", "unknown"),
@@ -190,20 +194,16 @@ def mlflow_compare_runs(
                 }
             )
 
-        # Rank candidates based on balanced F1 and accuracy
         ranked = sorted(
-            [c for c in comparison if c["f1_score"] is not None],
-            key=lambda x: (x["f1_score"], x.get("accuracy", 0)),
-            reverse=True,
+            [c for c in comparison if c["status"] == "FINISHED" and c["score"] is not None
+             and math.isfinite(c["score"])],
+            key=lambda x: x["score"],
+            reverse=NATIVE.metric_mode == "max",
         )
 
         recommended_run = ranked[0] if ranked else None
         reasoning = (
-            (
-                f"Recommended run '{recommended_run['run_id']}' achieves highest balanced performance "
-                f"(F1: {recommended_run['f1_score']:.4f}, Accuracy: {recommended_run.get('accuracy', 0):.4f}) "
-                f"with verified DVC dataset hash '{recommended_run['dvc_hash'][:8]}'."
-            )
+            f"Run {recommended_run['run_id']} has the best {NATIVE.metric} ({recommended_run['score']:.4f})."
             if recommended_run
             else "No run has valid evaluation metrics."
         )
@@ -219,7 +219,16 @@ def mlflow_compare_runs(
         return {"status": "error", "error": f"Run comparison error: {str(e)}"}
 
 
-def mlflow_get_registered_model_info(model_name: str = "iris_classifier") -> Dict[str, Any]:
+def registry_aliases(model_name: str) -> dict:
+    """Read aliases directly, since version searches can omit the alias field."""
+    try:
+        aliases = _get_client().get_registered_model(model_name).aliases
+        return {"status": "success", "candidate": aliases.get("candidate"), "champion": aliases.get("champion")}
+    except Exception:
+        return {"status": "unknown"}
+
+
+def mlflow_get_registered_model_info(model_name: str = NATIVE.model_name) -> Dict[str, Any]:
     """Retrieve registered versions and aliases, including candidate and champion."""
     try:
         client = _get_client()

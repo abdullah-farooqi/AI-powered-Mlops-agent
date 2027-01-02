@@ -9,6 +9,7 @@ COPY api /app/api
 COPY agent /app/agent
 COPY deployment /app/deployment
 COPY control /app/control
+COPY training/__init__.py training/contract.py training/runtime.py /app/training/
 RUN useradd -m -u 10001 mlops && mkdir -p /reports && chown -R mlops:mlops /app /reports
 USER mlops
 EXPOSE 8002

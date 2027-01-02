@@ -2,6 +2,7 @@ from unittest.mock import MagicMock
 from agent.tools.kubernetes_tools import (
     k8s_diagnose_unhealthy_pods,
     k8s_execute_cluster_action,
+    k8s_get_pod_status_and_logs,
     k8s_list_pods_and_deployments,
 )
 
@@ -25,7 +26,10 @@ def test_k8s_diagnose_unhealthy_pods_detects_crashloop_and_probe_failure(mocker)
     mock_core.list_namespaced_pod.return_value.items = [mock_pod]
     mock_core.list_namespaced_event.return_value.items = []
 
-    mocker.patch("agent.tools.kubernetes_tools._get_k8s_clients", return_value=(mock_core, MagicMock()))
+    mock_apps = MagicMock()
+    mock_apps.read_namespaced_deployment.return_value.spec.selector.match_labels = {"app": "serving"}
+    mock_apps.read_namespaced_deployment.return_value.spec.selector.match_expressions = []
+    mocker.patch("agent.tools.kubernetes_tools._get_k8s_clients", return_value=(mock_core, mock_apps))
 
     res = k8s_diagnose_unhealthy_pods("mlops-app")
     assert res["status"] == "success"
@@ -34,6 +38,22 @@ def test_k8s_diagnose_unhealthy_pods_detects_crashloop_and_probe_failure(mocker)
     issues_str = str(res["unhealthy_pods"][0]["issues"])
     assert "CrashLoopBackOff" in issues_str
     assert "OOMKilled" in issues_str
+    assert mock_core.list_namespaced_pod.call_args.kwargs["label_selector"] == "app=serving"
+
+
+def test_pod_logs_reject_unrelated_pods(mocker):
+    core = MagicMock()
+    serving = MagicMock()
+    serving.metadata.name = "serving-pod"
+    core.list_namespaced_pod.return_value.items = [serving]
+    apps = MagicMock()
+    apps.read_namespaced_deployment.return_value.spec.selector.match_labels = {"app": "serving"}
+    apps.read_namespaced_deployment.return_value.spec.selector.match_expressions = []
+    mocker.patch("agent.tools.kubernetes_tools._get_k8s_clients", return_value=(core, apps))
+
+    result = k8s_get_pod_status_and_logs("unrelated-pod")
+    assert result["status"] == "denied"
+    core.read_namespaced_pod_log.assert_not_called()
 
 
 def test_k8s_mutation_requires_confirmation():

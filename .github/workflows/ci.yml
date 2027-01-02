@@ -8,6 +8,10 @@ on:
 permissions:
   contents: read
 
+env:
+  PIPELINE_CONFIG: ./tests/fixtures/pipeline.json
+  CI_DATA_FIXTURE: ./tests/fixtures/test_quality.csv
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -76,7 +80,7 @@ jobs:
           python-version: '3.11'
           cache: pip
       - name: Install integration client dependencies
-        run: python -m pip install mlflow-skinny==2.18.0 requests==2.32.3 'cryptography>=43,<47'
+        run: python -m pip install mlflow-skinny==2.18.0 pydantic==2.12.5 requests==2.32.3 'cryptography>=43,<47'
       - name: Generate test encryption key
         run: python -c 'from cryptography.fernet import Fernet; print("KEY_ENCRYPTION_KEY=" + Fernet.generate_key().decode())' >> "$GITHUB_ENV"
       - name: Start pinned Airflow and MLflow services
@@ -92,6 +96,8 @@ jobs:
           PY
       - name: Start incident application and local provider
         run: docker compose --profile test up -d --build control monitor ui provider-stub prometheus alertmanager tempo grafana keycloak
+      - name: Verify connected pipeline persistence and drift
+        run: docker compose --profile test run --rm --no-deps -v "$PWD/tests:/app/tests:ro" control sh -c 'TEST_DATABASE_URL="$DATABASE_URL" pytest -q tests/test_connected_pipeline.py'
       - uses: actions/setup-node@v4
         with:
           node-version: '22'

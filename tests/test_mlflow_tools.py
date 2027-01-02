@@ -1,5 +1,6 @@
 from unittest.mock import MagicMock
 from agent.tools.mlflow_tools import mlflow_get_best_run, mlflow_compare_runs, mlflow_get_registered_model_info
+from training.runtime import NATIVE
 
 
 def test_mlflow_get_best_run_enforces_finished_status(mocker):
@@ -18,11 +19,27 @@ def test_mlflow_get_best_run_enforces_finished_status(mocker):
 
     mocker.patch("agent.tools.mlflow_tools._get_client", return_value=mock_client)
 
-    res = mlflow_get_best_run("mlops-model-training", metric_name="f1_score")
+    res = mlflow_get_best_run(NATIVE.experiment, metric_name=NATIVE.metric)
     assert res["status"] == "success"
     assert res["best_run_id"] == "run_finished_1"
     assert res["best_metric_value"] == 0.92
     assert res["production_ready_candidate"] is True
+
+
+def test_mlflow_best_run_uses_configured_threshold_for_regression(mocker):
+    run = MagicMock()
+    run.info.status = "FINISHED"
+    run.data.metrics = {"mae": 2.5}
+    run.data.tags = {"dvc_data_hash": "hash", "git_commit": "commit"}
+    client = MagicMock()
+    client.search_runs.return_value = [run]
+    mocker.patch("agent.tools.mlflow_tools._get_client", return_value=client)
+    regression = NATIVE.model_copy(update={"task": "regression", "quality_threshold": 3.0, "classes": []})
+    mocker.patch("agent.tools.mlflow_tools.NATIVE", regression)
+
+    assert mlflow_get_best_run(metric_name="mae", mode="min")["production_ready_candidate"] is True
+    run.data.metrics["mae"] = 3.5
+    assert mlflow_get_best_run(metric_name="mae", mode="min")["production_ready_candidate"] is False
 
 
 def test_mlflow_compare_runs_ranking(mocker):
@@ -58,7 +75,7 @@ def test_mlflow_get_registered_model_info_error_on_failure(mocker):
     mock_client.search_model_versions.side_effect = Exception("Registry storage unavailable")
     mocker.patch("agent.tools.mlflow_tools._get_client", return_value=mock_client)
 
-    res = mlflow_get_registered_model_info("iris_classifier")
+    res = mlflow_get_registered_model_info("test_quality")
     assert res["status"] == "error"
     assert "Registry storage unavailable" in res["error"]
 
@@ -74,7 +91,7 @@ def test_mlflow_registered_model_info_includes_aliases(mocker):
     registry.search_model_versions.return_value = [version]
     mocker.patch("agent.tools.mlflow_tools._get_client", return_value=registry)
 
-    result = mlflow_get_registered_model_info("iris_classifier")
+    result = mlflow_get_registered_model_info("test_quality")
     assert result["registered_versions"] == [
         {"version": "4", "stage": "None", "aliases": ["candidate", "champion"],
          "run_id": "run_4", "status": "READY"}

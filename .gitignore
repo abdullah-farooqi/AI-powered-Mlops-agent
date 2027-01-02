@@ -17,6 +17,11 @@ build/
 *.egg-info/
 .env
 training/model.joblib
+/pipeline.json
+/data/test_quality.csv
 ui/node_modules/
 ui/dist/
+ui/tsconfig.tsbuildinfo
+ui/test-results/
+ui/playwright-report/
 reports/

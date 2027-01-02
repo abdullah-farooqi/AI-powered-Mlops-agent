@@ -1,295 +1,74 @@
-# AI-powered MLOps Agent
+# MLOps incident assistant
 
-A self-hosted Iris MLOps incident assistant integrating DVC, MLflow, Apache Airflow, and Kubernetes.
+A self-hosted workspace for investigating training, model serving, and data quality incidents. A configured native pipeline uses Airflow, MLflow, DVC, Kubernetes, and a FastAPI inference service. Existing external pipelines can publish run events, predictions, and reference data through a restricted connector API. Keycloak protects the operator UI and control API.
 
----
+## Configure a native pipeline
 
-## 📌 Overview
+There is no bundled production dataset or model. Put your CSV under the local data directory so Airflow can read it, then create a profile:
 
-This repository implements an intelligent MLOps AI Agent that integrates four foundational pillars of modern machine learning operations:
-1. **DVC (Data Version Control)**: Dataset versioning, lineage tracking, and Git-backed commit provenance.
-2. **MLflow**: Experiment tracking, candidate model ranking, parameter/metric logging, and model registry governance.
-3. **Apache Airflow**: Directed Acyclic Graph (DAG) pipeline orchestration with multi-stage evaluation and automated quality gates.
-4. **Kubernetes**: Containerized FastAPI prediction service deployment (`mlops-app` namespace), health/readiness probe diagnostics, crash loop analysis, and human-in-the-loop safe cluster mutation.
+~~~bash
+python -m pip install -r requirements.txt
+python -m training.configure --csv data/measurements.csv --id measurements \
+  --target outcome --task classification --threshold 0.75 --output pipeline.json
+~~~
 
----
+For regression, use --task regression and set --threshold to the maximum allowed mean absolute error. Review the generated profile before use: ordered features, categorical fields, class names, prediction probe, MLflow names, Airflow DAG ID, and Kubernetes targets. Numeric fields can have a gt bound; negative values are valid when no bound is set. The profile is loaded once when each process starts, so restart services after changing it.
 
-## 📂 Project Structure
+The default Compose deployment reads PIPELINE_CONFIG from pipeline.json. It mounts that file read-only into Airflow, the inference API, control, and monitor. Data paths in the profile must resolve inside Airflow, which mounts the repository data directory at /opt/airflow/data. Keep your data, MLflow artifacts, and secrets outside version control.
 
-```
-assignment-03-mlops-agent/
-├── .github/workflows/ci.yml # GitHub Actions automated CI workflow (lint + test)
-├── .env.example            # Environment variable configuration template
-├── .flake8                 # Flake8 linting rules (max-line-length = 120)
-├── agent/                  # AI Agent core & structured tools
-│   ├── tools/
-│   │   ├── airflow_tools.py    # Airflow REST API integration & DAG execution
-│   │   ├── dvc_tools.py        # DVC dataset versioning & provenance tools
-│   │   ├── kubernetes_tools.py # K8s diagnostics, pod logs, events & mutations
-│   │   └── mlflow_tools.py     # MLflow run comparisons, best run & registry tools
-│   ├── main.py             # Interactive Rich CLI interface
-│   ├── orchestrator.py     # Multi-tool reasoning & evidence correlation engine
-│   └── schemas.py          # Pydantic schemas and LLM function-calling declarations
-├── api/                    # Production FastAPI serving service
-│   ├── main.py             # REST API endpoints (/health, /ready, /predict)
-│   ├── requirements.txt     # Runtime-only dependencies for the API image
-│   └── test_api.py         # Test client for FastAPI service
-├── deployment/             # Approved model deployment and rollback command
-├── dags/
-│   └── training_pipeline.py# Airflow 2.10 DAG with quality gate
-├── data/
-│   ├── raw_data.csv        # Iris dataset (150 samples)
-│   └── raw_data.csv.dvc    # DVC tracking descriptor
-├── docker-compose.yaml     # Spin up MLflow tracking server and Airflow webserver
-├── Dockerfile              # Multi-stage production container build for API
-├── kubernetes/             # Kubernetes manifests
-│   ├── namespace.yaml      # Dedicated 'mlops-app' namespace
-│   ├── configmap.yaml      # Application environment configuration
-│   ├── deployment.yaml     # 2-replica deployment with liveness & readiness probes
-│   └── service.yaml        # ClusterIP service routing port 80 -> 8000
-├── screenshots/            # Demonstration screenshots checklist and defense evidence
-├── scripts/ci/             # Repeatable service integration check for CI
-├── tests/                  # Automated unit, safety, and lifecycle tests
-│   ├── test_agent_orchestrator.py
-│   ├── test_airflow_tools.py
-│   ├── test_dvc_tools.py
-│   ├── test_kubernetes_tools.py
-│   ├── test_mlflow_tools.py
-│   └── test_safety_and_failures.py
-├── training/
-│   └── train.py            # Iris classifier training script with MLflow logging
-├── architecture.md         # Comprehensive technical architecture & report
-└── requirements.txt        # Pinned production and development dependencies
-```
+Copy .env.example to .env and set the required passwords and KEY_ENCRYPTION_KEY. Start the services:
 
----
+~~~bash
+docker compose up -d --build
+~~~
 
-## ⚙️ Prerequisites & Setup
+The UI is at http://localhost:5173, control API at http://localhost:8002, inference API at http://localhost:8001, Airflow at http://localhost:8080, and MLflow at http://localhost:5060. Create Keycloak users with viewer, operator, or admin realm roles. The UI uses PKCE and the control API validates token signature, issuer, audience, and role.
 
-### 1. Python Environment Setup
-Create and activate a Python 3.10+ virtual environment:
-```bash
-python3 -m venv venv
-source venv/bin/activate
-pip install --upgrade pip
-pip install -r requirements.txt
-```
+The training DAG reads the configured CSV, validates the schema, fits a random forest for classification or regression, logs the run and reference artifact to MLflow, applies the configured F1 or MAE quality gate, and sets the candidate alias. Deployment is separate. Set MODEL_VERSION to a verified numeric registry version to start the Compose inference API; version 0 intentionally remains unready.
 
-### 2. Environment Configuration
-Copy the template configuration file:
-```bash
-cp .env.example .env
-```
-Default parameters in `.env.example`:
-- `MLFLOW_TRACKING_URI=http://127.0.0.1:5060`
-- `AIRFLOW_BASE_URL=http://127.0.0.1:8080`
-- `AIRFLOW_USERNAME=admin`
-- `AIRFLOW_PASSWORD=admin`
-- `K8S_NAMESPACE=mlops-app`
+For Kubernetes, apply the manifests under kubernetes after creating a ConfigMap containing the same profile:
 
----
-
-## 🚀 Service Orchestration
-
-### Option A: Spin Up Infrastructure via Docker Compose
-To launch MLflow and Apache Airflow simultaneously:
-```bash
-docker compose up -d
-```
-- **MLflow Tracking UI**: [http://127.0.0.1:5060](http://127.0.0.1:5060)
-- **Airflow Webserver**: [http://127.0.0.1:8080](http://127.0.0.1:8080)
-
-### Option B: Standalone MLflow Server
-```bash
-mlflow server --backend-store-uri sqlite:///mlflow.db --default-artifact-root ./mlruns --host 127.0.0.1 --port 5000
-```
-
----
-
-## 📊 Data Management & Model Training
-
-### 1. DVC Data Tracking
-Track data changes with DVC:
-```bash
-dvc add data/raw_data.csv
-git add data/raw_data.csv.dvc .gitignore
-git commit -m "chore(data): track updated raw dataset with DVC"
-```
-
-### 2. Model Training with MLflow & DVC Lineage
-Run the Iris classification training script:
-```bash
-python training/train.py --n-estimators 150 --max-depth 4 --register
-```
-This logs:
-- Hyperparameters (`n_estimators`, `max_depth`, `criterion`)
-- Metrics (`accuracy`, `f1_score`, `precision`, `recall`)
-- Provenance tags: `dataset_version_md5` and `git_commit`
-- Artifacts: serialized model registered under `iris_classifier`
-
-Registered training fails if MLflow is unavailable. The Airflow quality gate promotes the
-registered version from that run to the `candidate` alias; it does not deploy it.
-
----
-
-## 🚢 Kubernetes Deployment
-
-### 1. Build Prediction API Container Image
-```bash
-docker build -t mlops-prediction-api:1.0.0 .
-```
-
-### 2. Deploy to Minikube / Local Cluster
-Ensure your Kubernetes cluster is running (`minikube status` or `kubectl cluster-info`):
-```bash
+~~~bash
 kubectl apply -f kubernetes/namespace.yaml
+kubectl create configmap mlops-pipeline -n mlops-app \
+  --from-file=pipeline.json=pipeline.json --dry-run=client -o yaml | kubectl apply -f -
 kubectl apply -f kubernetes/configmap.yaml
 kubectl apply -f kubernetes/deployment.yaml
 kubectl apply -f kubernetes/service.yaml
-```
+~~~
 
-The API loads its pinned `MODEL_VERSION` from MLflow at startup. Its readiness probe
-returns 503 until that exact version loads. Configure an MLflow tracking URL reachable
-from the Kubernetes pods before deployment. The URL in `kubernetes/deployment.yaml`
-is an example service name and requires a reachable MLflow service in that namespace.
+The checked-in manifests use the deployment targets generated by training.configure. If you change those profile targets, update the manifests and use a Kubernetes credential limited to that namespace and deployment. Supply POD_MLFLOW_TRACKING_URI and K8S_INFERENCE_URL that are reachable from pods and the control service respectively. Model deployment and rollback require an exact approved version and verify the live API before changing the champion alias.
 
-For a local HTTP check without Kubernetes, start the Compose API with the candidate
-version shown by the Airflow promotion task:
+## Connect an existing pipeline
 
-```bash
-MODEL_VERSION=3 docker compose up -d --build api
-curl -f http://localhost:8001/ready
-curl -f http://localhost:8001/version
-curl -f http://localhost:8001/predict -H 'Content-Type: application/json' \
-  -d '{"features":[5.1,3.5,1.4,0.2]}'
-```
+An administrator can register a connected pipeline under Settings. The server returns a connector token once; store it in the worker's secret manager. Registration defines a unique pipeline ID, task, optional feature schema, metric rule, and whether approved reruns are allowed. The token can ingest only data for its own pipeline and claim its own approved rerun jobs. It cannot call Airflow or Kubernetes tools.
 
-### Team incident application
+The connector endpoints use the X-Connector-Token header:
 
-Copy `.env.example` to `.env`, set unique values for the required passwords and
-`KEY_ENCRYPTION_KEY`, then start the stack with `docker compose up -d --build`.
-The UI is at `http://localhost:5173`, Keycloak at `http://localhost:8081`, the
-control API at `http://localhost:8002`, and Grafana at `http://localhost:3000`.
-These Compose ports bind to localhost. Put TLS and access control in front of
-them before exposing the service to a team network.
+| Endpoint | Purpose |
+| --- | --- |
+| POST /connectors/{id}/events | Publish a run state and finite metrics with a unique event_id. A failed run or breached rule creates an incident. Retries with the same event ID are deduplicated. |
+| POST /connectors/{id}/predictions | Optionally publish a UUID, run ID as model_version, outcome, and configured feature values. |
+| POST /connectors/{id}/reference | Optionally publish 20 to 1000 reference feature rows for a model_version matching the run ID. Reference data is immutable for that version. |
+| POST /connectors/{id}/reruns/claim | Claim at most one operator-approved rerun. The worker receives the exact source_run_id. |
+| POST /connectors/{id}/reruns/{incident_id}/result | Verify a claimed rerun against a separately ingested terminal event linked to the approved source run. |
 
-The administrator creates named users in the `mlops` Keycloak realm and grants
-`viewer`, `operator`, or `admin`. A viewer can inspect incidents and save their
-own OpenAI, Gemini, or Anthropic key. An operator can submit delayed labels and
-approve an exact proposed action. The imported Keycloak client uses PKCE and
-the control API validates the token issuer, audience, signature, and role.
+The connector never accepts a command to execute. Your worker decides how to rerun its own pipeline after claiming a job. Each pipeline has its own PostgreSQL schema for predictions, incidents, reports, and audit events. Deep links and API requests retain the selected pipeline; an incident or HTML report from another pipeline is not visible.
 
-Prometheus scrapes `/metrics`; Alertmanager groups rules, and the monitor polls
-active alerts into incidents. The monitor compares sampled inputs with the
-reference artifact logged by the matching MLflow training run. It stores
-Evidently report summaries in PostgreSQL and report files in the `reports`
-volume. A new model version trained before this change has no reference artifact;
-run training again to enable drift checks for it. Missing samples or stale
-telemetry show an explicit non-healthy status.
+## Incident workflow
 
-Kubernetes access is configured by the administrator. Mount a read-only
-Kubernetes credential into the control container at `/home/mlops/.kube/config`
-with a Compose override, restricted to the `mlops-app` namespace and the
-`mlops-prediction-deployment`. An AI key provides diagnostic text only; it does
-not grant Airflow or Kubernetes access. The UI shows the evidence sent to the
-provider before diagnosis. The workflow records an immutable action proposal,
-requires a named operator to approve its digest, and then checks the outcome.
-Approvals are single-use. If execution stops after approval, the incident is
-marked unknown for manual inspection rather than replaying the mutation.
+The monitor opens incidents for service alerts, unavailable inference, and measured drift. Connected pipelines open incidents from ingested failures or metric breaches. Operators inspect evidence, request a diagnosis with a personal encrypted provider key, save an exact action proposal, and approve its digest. Approval is single-use. Native actions use the bounded Airflow and Kubernetes tools, followed by rollout or DAG verification. Connected reruns wait for a worker claim and linked terminal run event. The audit log records all decisions and outcomes.
 
-To connect a second model later, add its reference artifact at training time,
-configure a serving endpoint and target allowlist, and extend the monitor's
-model identifier and feature schema. The current release is scoped to Iris.
+Predictions can receive one delayed label. Classification quality uses accuracy and weighted F1; regression quality uses MAE and RMSE. Quality and drift are scoped to the current serving version or connected run. Unavailable or insufficient observations remain unknown instead of appearing healthy. Existing database records are preserved; older unscoped tables remain archived in the public schema because they cannot safely be assigned to a new pipeline ID.
 
-Replace `3` with the version from your own run. The Compose API uses MLflow at
-`http://mlflow:5000` inside the Compose network.
+## Verification
 
-Approve and verify the candidate deployment with a stable API URL reachable during
-rollout, such as an Ingress or NodePort endpoint:
+~~~bash
+pytest -q tests/ api/
+flake8 agent/ api/ control/ training/ dags/ deployment/ tests/ scripts/
+npm ci --prefix ui
+npm run build --prefix ui
+docker compose config --quiet
+~~~
 
-```bash
-python -m deployment.lifecycle deploy --tracking-uri http://localhost:5060 \
-  --pod-tracking-uri http://YOUR_REACHABLE_MLFLOW_HOST:5060 \
-  --api-url http://localhost:8000 --approve
-```
-
-This waits for every replica, checks `/ready`, `/version`, and `/predict`, then sets
-the registry `champion` alias. A failed rollout attempts to restore the prior version.
-To roll back deliberately, run the same command with `rollback` in place of `deploy`.
-Rollback uses the previous version saved on the deployment template. The first
-deployment has no previous version to restore.
-
-Verify deployment status:
-```bash
-kubectl get pods -n mlops-app
-kubectl get svc -n mlops-app
-```
-
----
-
-## 🤖 Running the AI Agent
-
-### 1. Interactive CLI Mode
-Launch the rich interactive CLI:
-```bash
-python -m agent.main
-```
-
-### 2. Single Query Mode
-Run standard multi-tool diagnostic queries directly:
-```bash
-# General operational query (DVC + MLflow + K8s + Airflow correlation)
-python -m agent.main --query "Find the best recent model, identify the dataset version used to train it, check the deployment status, and explain whether retraining is necessary."
-
-# Model comparison query
-python -m agent.main --query "Compare the last 3 training runs and rank them by validation accuracy."
-
-# Cluster diagnostics query
-python -m agent.main --query "Diagnose any unhealthy pods or crash loop issues in the cluster."
-```
-
-### 3. Human-in-the-Loop Safe Execution
-Mutating actions (such as restarting pods or triggering Airflow DAGs) require confirmation. When running queries that propose actions:
-```bash
-# Dry-run / recommendation:
-python -m agent.main --query "Restart the prediction service deployment."
-
-# Explicitly authorized execution:
-python -m agent.main --query "Restart the prediction service deployment." --confirm
-```
-
----
-
-## 🧪 Testing & Code Quality
-
-GitHub Actions runs lint, unit and local registry tests, manifest validation,
-then a separate integration job with the pinned Airflow 2.10.2 and MLflow 2.18.0
-containers. That job triggers a real DAG run and verifies the promoted model
-through the containerized API. Its committed CSV fixture matches the DVC pointer
-so a fresh checkout can run without the machine-local DVC remote.
-
-### 1. Code Quality & Linting
-Enforce PEP8 compliance with zero warnings:
-```bash
-flake8 agent/ api/ training/ tests/
-```
-
-### 2. Pytest Automated Test Suite
-Run the automated suite:
-```bash
-pytest -v tests/ api/
-```
-
-With coverage report:
-```bash
-pytest -v --cov=agent --cov=api --cov=training tests/ api/
-```
-
----
-
-## 🛡️ Safety & Reliability Principles
-
-1. **Evidence Guard**: If required infrastructure is offline or returns incomplete evidence, the agent marks the retraining decision `UNKNOWN / INCONCLUSIVE` and lists the unavailable dependencies.
-2. **Retraining Guardrails**: Retraining is never initiated automatically from casual user queries. DVC reports tracked dataset file changes, not live drift. A pipeline failure or recorded metric degradation also warrants investigation. State-changing tools require explicit human confirmation (`confirmed=True`).
-3. **Namespace Isolation**: All Kubernetes inspection and mutation tools strictly validate operations against the authorized `mlops-app` namespace, blocking unauthorized cluster-wide actions.
-4. **Structured Redaction**: Sensitive tokens, passwords, and private connection strings are scrubbed before reaching agent logs.
+CI uses datasets and profiles under tests/fixtures only. Its service check runs a real Airflow DAG, confirms the matching MLflow candidate and quality gate, starts a fresh API container at that exact version, rejects invalid requests, and checks fail-closed startup. The browser tests cover native and connected diagnosis, approval, verification, and audit. CI runs the connected persistence, migration, and drift checks against its disposable PostgreSQL service.

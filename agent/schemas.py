@@ -2,6 +2,8 @@ from pydantic import BaseModel, Field
 from typing import Dict, Any, List, Optional
 from datetime import datetime, timezone
 
+from training.runtime import NATIVE
+
 
 class ToolExecutionResult(BaseModel):
     tool_name: str
@@ -48,7 +50,7 @@ TOOL_SCHEMAS = [
             "properties": {
                 "dataset_path": {
                     "type": "string",
-                    "default": "data/raw_data.csv",
+                    "default": NATIVE.data_path,
                     "description": "Relative path to tracked dataset",
                 },
                 "run_id": {
@@ -71,7 +73,7 @@ TOOL_SCHEMAS = [
             "properties": {
                 "commit_a": {"type": "string", "description": "Baseline Git commit or tag (e.g. data-v1)"},
                 "commit_b": {"type": "string", "description": "Target Git commit or tag (e.g. data-v2)"},
-                "target_path": {"type": "string", "default": "data/raw_data.csv"},
+                "target_path": {"type": "string", "default": NATIVE.data_path},
             },
             "required": ["commit_a", "commit_b"],
         },
@@ -91,7 +93,7 @@ TOOL_SCHEMAS = [
         "parameters": {
             "type": "object",
             "properties": {
-                "experiment_name": {"type": "string", "default": "mlops-model-training"},
+                "experiment_name": {"type": "string", "default": NATIVE.experiment},
                 "max_results": {"type": "integer", "default": 5},
             },
         },
@@ -111,9 +113,9 @@ TOOL_SCHEMAS = [
         "parameters": {
             "type": "object",
             "properties": {
-                "experiment_name": {"type": "string", "default": "mlops-model-training"},
-                "metric_name": {"type": "string", "default": "f1_score"},
-                "mode": {"type": "string", "default": "max"},
+                "experiment_name": {"type": "string", "default": NATIVE.experiment},
+                "metric_name": {"type": "string", "default": NATIVE.metric},
+                "mode": {"type": "string", "default": NATIVE.metric_mode},
             },
         },
     },
@@ -133,7 +135,7 @@ TOOL_SCHEMAS = [
         "description": "Queries MLflow Model Registry for registered versions and candidate/champion aliases.",
         "parameters": {
             "type": "object",
-            "properties": {"model_name": {"type": "string", "default": "iris_classifier"}},
+            "properties": {"model_name": {"type": "string", "default": NATIVE.model_name}},
         },
     },
     {
@@ -146,7 +148,7 @@ TOOL_SCHEMAS = [
         "description": "Retrieves the latest execution status and timestamps for a DAG.",
         "parameters": {
             "type": "object",
-            "properties": {"dag_id": {"type": "string", "default": "ml_training_pipeline"}},
+            "properties": {"dag_id": {"type": "string", "default": NATIVE.dag_id}},
         },
     },
     {
@@ -155,7 +157,7 @@ TOOL_SCHEMAS = [
         "parameters": {
             "type": "object",
             "properties": {
-                "dag_id": {"type": "string", "default": "ml_training_pipeline"},
+                "dag_id": {"type": "string", "default": NATIVE.dag_id},
                 "confirmed": {"type": "boolean", "default": False},
             },
         },
@@ -166,7 +168,7 @@ TOOL_SCHEMAS = [
         "parameters": {
             "type": "object",
             "properties": {
-                "dag_id": {"type": "string", "default": "ml_training_pipeline"},
+                "dag_id": {"type": "string", "default": NATIVE.dag_id},
                 "run_id": {"type": "string", "description": "Optional specific DAG run ID"},
             },
         },
@@ -183,31 +185,32 @@ TOOL_SCHEMAS = [
     {
         "name": "k8s_list_pods_and_deployments",
         "description": "Lists Pods, phases, readiness, and Deployments in the approved Kubernetes namespace.",
-        "parameters": {"type": "object", "properties": {"namespace": {"type": "string", "default": "mlops-app"}}},
+        "parameters": {"type": "object", "properties": {"namespace": {"type": "string", "default": NATIVE.namespace}}},
     },
     {
         "name": "k8s_get_pod_status_and_logs",
         "description": "Retrieves container phase, readiness, and recent stdout/stderr logs for a specific pod.",
         "parameters": {
             "type": "object",
-            "properties": {"pod_name": {"type": "string"}, "namespace": {"type": "string", "default": "mlops-app"}},
+            "properties": {"pod_name": {"type": "string"},
+                           "namespace": {"type": "string", "default": NATIVE.namespace}},
             "required": ["pod_name"],
         },
     },
     {
         "name": "k8s_inspect_services",
         "description": "Inspects Kubernetes ClusterIP services, ports, and selectors in namespace.",
-        "parameters": {"type": "object", "properties": {"namespace": {"type": "string", "default": "mlops-app"}}},
+        "parameters": {"type": "object", "properties": {"namespace": {"type": "string", "default": NATIVE.namespace}}},
     },
     {
         "name": "k8s_list_events",
         "description": "Inspects Kubernetes cluster Warning events (e.g. Unhealthy, BackOff, FailedScheduling).",
-        "parameters": {"type": "object", "properties": {"namespace": {"type": "string", "default": "mlops-app"}}},
+        "parameters": {"type": "object", "properties": {"namespace": {"type": "string", "default": NATIVE.namespace}}},
     },
     {
         "name": "k8s_diagnose_unhealthy_pods",
         "description": "Deep diagnostic scanning for CrashLoopBackOff, probe failures, and restart events.",
-        "parameters": {"type": "object", "properties": {"namespace": {"type": "string", "default": "mlops-app"}}},
+        "parameters": {"type": "object", "properties": {"namespace": {"type": "string", "default": NATIVE.namespace}}},
     },
     {
         "name": "k8s_get_deployed_version",
@@ -215,8 +218,8 @@ TOOL_SCHEMAS = [
         "parameters": {
             "type": "object",
             "properties": {
-                "namespace": {"type": "string", "default": "mlops-app"},
-                "deployment_name": {"type": "string", "default": "mlops-prediction-deployment"},
+                "namespace": {"type": "string", "default": NATIVE.namespace},
+                "deployment_name": {"type": "string", "default": NATIVE.deployment},
             },
         },
     },
@@ -227,7 +230,7 @@ TOOL_SCHEMAS = [
             "type": "object",
             "properties": {
                 "action": {"type": "string", "enum": ["restart", "scale"]},
-                "deployment_name": {"type": "string", "default": "mlops-prediction-deployment"},
+                "deployment_name": {"type": "string", "default": NATIVE.deployment},
                 "replicas": {"type": "integer", "description": "Target replica count for scale action"},
                 "confirmed": {"type": "boolean", "default": False},
             },

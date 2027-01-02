@@ -1,0 +1,22 @@
+{
+  "id": "test-quality",
+  "name": "Quality checks",
+  "task": "classification",
+  "model_name": "test_quality",
+  "data_path": "data/test_quality.csv",
+  "target": "accepted",
+  "features": [
+    {"name": "offset"},
+    {"name": "duration", "gt": 0},
+    {"name": "channel", "kind": "category"}
+  ],
+  "classes": ["reject", "accept"],
+  "probe": [-4, 3.5, "web"],
+  "quality_threshold": 0.75,
+  "experiment": "test-quality-training",
+  "dag_id": "ml_training_pipeline",
+  "namespace": "mlops-app",
+  "deployment": "mlops-prediction-deployment",
+  "container": "inference-service",
+  "config_map": "mlops-prediction-config"
+}

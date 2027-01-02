@@ -8,6 +8,7 @@ import math
 from opentelemetry import trace
 from typing import Dict, Any, List, Callable
 
+from training.runtime import NATIVE
 from agent.schemas import ToolExecutionResult, AgentStructuredResponse, TOOL_SCHEMAS
 from agent.tools import dvc_tools, mlflow_tools, airflow_tools, kubernetes_tools
 
@@ -73,22 +74,22 @@ class MockLLMProvider:
         # 1. Mandatory Retraining Scenario
         if all(w in q for w in ["best", "model"]) and any(w in q for w in ["retrain", "dataset", "deployment"]):
             return [
-                {"name": "mlflow_get_best_run", "args": {"metric_name": "f1_score", "mode": "max"}},
-                {"name": "dvc_get_dataset_version", "args": {"dataset_path": "data/raw_data.csv"}},
-                {"name": "k8s_list_pods_and_deployments", "args": {"namespace": "mlops-app"}},
-                {"name": "airflow_get_dag_run_status", "args": {"dag_id": "ml_training_pipeline"}},
+                {"name": "mlflow_get_best_run", "args": {"metric_name": NATIVE.metric, "mode": NATIVE.metric_mode}},
+                {"name": "dvc_get_dataset_version", "args": {"dataset_path": NATIVE.data_path}},
+                {"name": "k8s_list_pods_and_deployments", "args": {"namespace": NATIVE.namespace}},
+                {"name": "airflow_get_dag_run_status", "args": {"dag_id": NATIVE.dag_id}},
                 {"name": "dvc_check_tracked_changes", "args": {}},
             ]
 
         # 2. Airflow Specific Queries
         if ("fail" in q or "error" in q) and ("task" in q or "tasks" in q or "stage" in q):
-            return [{"name": "airflow_get_failed_tasks", "args": {"dag_id": "ml_training_pipeline"}}]
+            return [{"name": "airflow_get_failed_tasks", "args": {"dag_id": NATIVE.dag_id}}]
 
         if "task log" in q or "task logs" in q or "airflow log" in q:
             return [
                 {
                     "name": "airflow_get_task_logs",
-                    "args": {"dag_id": "ml_training_pipeline", "run_id": "latest", "task_id": "quality_gate"},
+                    "args": {"dag_id": NATIVE.dag_id, "run_id": "latest", "task_id": "quality_gate"},
                 }
             ]
 
@@ -96,10 +97,10 @@ class MockLLMProvider:
             return [{"name": "airflow_list_dags", "args": {}}]
 
         if "trigger" in q and ("dag" in q or "pipeline" in q):
-            return [{"name": "airflow_trigger_dag", "args": {"dag_id": "ml_training_pipeline"}}]
+            return [{"name": "airflow_trigger_dag", "args": {"dag_id": NATIVE.dag_id}}]
 
         if "dag status" in q or "pipeline status" in q or "airflow status" in q or "dag run" in q:
-            return [{"name": "airflow_get_dag_run_status", "args": {"dag_id": "ml_training_pipeline"}}]
+            return [{"name": "airflow_get_dag_run_status", "args": {"dag_id": NATIVE.dag_id}}]
 
         # 3. DVC Specific Queries
         if "compare" in q and ("dataset" in q or "version" in q or "data" in q):
@@ -117,14 +118,14 @@ class MockLLMProvider:
             return [{"name": "dvc_check_tracked_changes", "args": {}}]
 
         if "version" in q and ("dataset" in q or "data" in q or "dvc" in q or "commit" in q):
-            return [{"name": "dvc_get_dataset_version", "args": {"dataset_path": "data/raw_data.csv"}}]
+            return [{"name": "dvc_get_dataset_version", "args": {"dataset_path": NATIVE.data_path}}]
 
         # 4. MLflow Specific Queries
         if "compare" in q and ("run" in q or "runs" in q or "experiment" in q or "rank" in q):
             return [{"name": "mlflow_compare_runs", "args": {"last_n": 5}}]
 
         if "registered model" in q or "model registry" in q or "registered models" in q:
-            return [{"name": "mlflow_get_registered_model_info", "args": {"model_name": "iris_classifier"}}]
+            return [{"name": "mlflow_get_registered_model_info", "args": {"model_name": NATIVE.model_name}}]
 
         if "run details" in q or "run detail" in q or "experiment details" in q:
             return [{"name": "mlflow_get_run_details", "args": {"run_id": "latest"}}]
@@ -133,14 +134,14 @@ class MockLLMProvider:
             return [{"name": "mlflow_list_experiments_and_runs", "args": {"max_results": 5}}]
 
         if "best run" in q or "best model" in q:
-            return [{"name": "mlflow_get_best_run", "args": {"metric_name": "f1_score"}}]
+            return [{"name": "mlflow_get_best_run", "args": {"metric_name": NATIVE.metric}}]
 
         # 5. Kubernetes Specific Queries
         if "restart" in q and ("deploy" in q or "pod" in q or "cluster" in q or "service" in q):
             return [
                 {
                     "name": "k8s_execute_cluster_action",
-                    "args": {"action": "restart", "deployment_name": "mlops-prediction-deployment"},
+                    "args": {"action": "restart", "deployment_name": NATIVE.deployment},
                 }
             ]
 
@@ -148,39 +149,39 @@ class MockLLMProvider:
             return [
                 {
                     "name": "k8s_execute_cluster_action",
-                    "args": {"action": "scale", "deployment_name": "mlops-prediction-deployment", "replicas": 3},
+                    "args": {"action": "scale", "deployment_name": NATIVE.deployment, "replicas": 3},
                 }
             ]
 
         if "deployed version" in q or "container version" in q or "image tag" in q:
-            return [{"name": "k8s_get_deployed_version", "args": {"namespace": "mlops-app"}}]
+            return [{"name": "k8s_get_deployed_version", "args": {"namespace": NATIVE.namespace}}]
 
         if "pod log" in q or "pod logs" in q or "pod status" in q:
             tool_calls.append(
-                {"name": "k8s_get_pod_status_and_logs", "args": {"pod_name": "auto", "namespace": "mlops-app"}}
+                {"name": "k8s_get_pod_status_and_logs", "args": {"pod_name": "auto", "namespace": NATIVE.namespace}}
             )
             if "service" in q or "services" in q:
-                tool_calls.append({"name": "k8s_inspect_services", "args": {"namespace": "mlops-app"}})
+                tool_calls.append({"name": "k8s_inspect_services", "args": {"namespace": NATIVE.namespace}})
             return tool_calls
 
         if "service" in q or "services" in q or "clusterip" in q:
-            return [{"name": "k8s_inspect_services", "args": {"namespace": "mlops-app"}}]
+            return [{"name": "k8s_inspect_services", "args": {"namespace": NATIVE.namespace}}]
 
         if "event" in q or "events" in q or "warning events" in q:
-            return [{"name": "k8s_list_events", "args": {"namespace": "mlops-app"}}]
+            return [{"name": "k8s_list_events", "args": {"namespace": NATIVE.namespace}}]
 
         if "diagnos" in q or "crashloop" in q or "unhealthy" in q or "oom" in q:
-            return [{"name": "k8s_diagnose_unhealthy_pods", "args": {"namespace": "mlops-app"}}]
+            return [{"name": "k8s_diagnose_unhealthy_pods", "args": {"namespace": NATIVE.namespace}}]
 
         if "pod" in q or "deploy" in q or "k8s" in q or "kubernetes" in q or "cluster" in q:
-            return [{"name": "k8s_list_pods_and_deployments", "args": {"namespace": "mlops-app"}}]
+            return [{"name": "k8s_list_pods_and_deployments", "args": {"namespace": NATIVE.namespace}}]
 
         # Fallback default: General operational health check
         return [
             {"name": "dvc_check_tracked_changes", "args": {}},
-            {"name": "mlflow_get_best_run", "args": {"metric_name": "f1_score"}},
-            {"name": "k8s_list_pods_and_deployments", "args": {"namespace": "mlops-app"}},
-            {"name": "airflow_get_dag_run_status", "args": {"dag_id": "ml_training_pipeline"}},
+            {"name": "mlflow_get_best_run", "args": {"metric_name": NATIVE.metric}},
+            {"name": "k8s_list_pods_and_deployments", "args": {"namespace": NATIVE.namespace}},
+            {"name": "airflow_get_dag_run_status", "args": {"dag_id": NATIVE.dag_id}},
         ]
 
 
@@ -320,7 +321,7 @@ class MLOpsAgentOrchestrator:
         pods = k8s_result.data.get("pods")
         if (not isinstance(has_dataset_change, bool) or state in (None, "no_runs_recorded")
                 or not isinstance(score, (int, float)) or isinstance(score, bool)
-                or not math.isfinite(score) or not 0 <= score <= 1
+                or not math.isfinite(score) or score < 0 or (NATIVE.metric_mode == "max" and score > 1)
                 or not isinstance(pods, list) or not pods):
             return {"decision": "UNKNOWN / INCONCLUSIVE",
                     "recommended_action": "Collect missing operational evidence.",
@@ -333,11 +334,8 @@ class MLOpsAgentOrchestrator:
                 failed_pipeline = True
 
         # Check model performance metrics from MLflow
-        model_degraded = False
-        f1_score = score
-        if mlflow_result.status == "success" and mlflow_result.data:
-            if f1_score is not None and f1_score < 0.75:
-                model_degraded = True
+        model_degraded = (score < NATIVE.quality_threshold if NATIVE.metric_mode == "max"
+                          else score > NATIVE.quality_threshold)
 
         # Check Kubernetes serving health
         k8s_degraded = False
@@ -351,7 +349,7 @@ class MLOpsAgentOrchestrator:
         if has_dataset_change:
             return {
                 "decision": "RECOMMEND RETRAINING",
-                "recommended_action": "Request human confirmation to trigger training DAG ('ml_training_pipeline').",
+                "recommended_action": f"Request human confirmation to trigger training DAG {NATIVE.dag_id}.",
                 "reasoning": "Tracked DVC dataset changed on disk; inspect and validate it before retraining.",
             }
         elif failed_pipeline:
@@ -364,7 +362,7 @@ class MLOpsAgentOrchestrator:
             return {
                 "decision": "RECOMMEND RETRAINING",
                 "recommended_action": "Trigger retraining DAG with tuned hyperparameters.",
-                "reasoning": f"Current best model F1 score ({f1_score:.4f}) is below the operational threshold (0.75).",
+                "reasoning": f"Best {NATIVE.metric} ({score:.4f}) failed the threshold {NATIVE.quality_threshold}.",
             }
         elif k8s_degraded:
             return {
@@ -480,7 +478,7 @@ class MLOpsAgentOrchestrator:
                     bid = data.get("best_run_id")
                     mval = data.get("best_metric_value")
                     if isinstance(mval, (int, float)) and math.isfinite(mval):
-                        known_facts.append(f"Best model candidate from MLflow: Run ID '{bid}' with F1={mval:.4f}.")
+                        known_facts.append(f"MLflow run {bid} had {NATIVE.metric}={mval:.4f}.")
                     else:
                         uncertainties.append("MLflow returned no valid model quality score.")
                 elif tool_name == "dvc_get_dataset_version":
@@ -490,10 +488,10 @@ class MLOpsAgentOrchestrator:
                 elif tool_name == "k8s_list_pods_and_deployments":
                     pods = data.get("pods", [])
                     ready = sum(1 for p in pods if p.get("ready") and p.get("phase") == "Running")
-                    known_facts.append(f"Kubernetes status: {ready}/{len(pods)} Pods Ready in namespace 'mlops-app'.")
+                    known_facts.append(f"Kubernetes {NATIVE.namespace}: {ready}/{len(pods)} pods ready.")
                 elif tool_name == "airflow_get_dag_run_status":
                     st = data.get("state", "unknown")
-                    known_facts.append(f"Airflow pipeline 'ml_training_pipeline' status: '{st}'.")
+                    known_facts.append(f"Airflow pipeline '{NATIVE.dag_id}' status: '{st}'.")
                 elif tool_name == "airflow_list_dags":
                     known_facts.append(f"Airflow DAGs registered: {data.get('dags_count')} available.")
                 elif tool_name == "airflow_get_failed_tasks":
@@ -508,7 +506,7 @@ class MLOpsAgentOrchestrator:
                         log_res = self.execute_tool(
                             "airflow_get_task_logs",
                             {
-                                "dag_id": data.get("dag_id", "ml_training_pipeline"),
+                                "dag_id": data.get("dag_id", NATIVE.dag_id),
                                 "run_id": rid,
                                 "task_id": tid,
                                 "try_number": t_try,

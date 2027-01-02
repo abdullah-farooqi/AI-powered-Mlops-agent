@@ -1,8 +1,14 @@
+import hashlib
 import os
 import subprocess
 import shlex
 import re
+from pathlib import Path
 from typing import Dict, Any, Optional
+
+import yaml
+
+from training.runtime import NATIVE
 
 APPROVED_COMMAND_PREFIXES = {
     "dvc": {"status", "diff", "version"},
@@ -81,7 +87,7 @@ def dvc_list_tracked_data() -> Dict[str, Any]:
     }
 
 
-def dvc_get_dataset_version(dataset_path: str = "data/raw_data.csv", run_id: Optional[str] = None) -> Dict[str, Any]:
+def dvc_get_dataset_version(dataset_path: str = NATIVE.data_path, run_id: Optional[str] = None) -> Dict[str, Any]:
     """
     Task 1.2: Retrieve dataset version, DVC md5, and Git commit.
     If run_id is supplied, retrieves the authentic recorded provenance from MLflow tags.
@@ -148,7 +154,29 @@ def dvc_get_dataset_version(dataset_path: str = "data/raw_data.csv", run_id: Opt
     }
 
 
-def dvc_check_tracked_changes(target_file: str = "data/raw_data.csv.dvc") -> Dict[str, Any]:
+def dvc_dataset_status(dataset_path: str = NATIVE.data_path) -> Dict[str, Any]:
+    """Compare a single local dataset to its pointer without DVC's workspace writes."""
+    dataset = Path(dataset_path)
+    try:
+        pointer = yaml.safe_load(Path(f"{dataset}.dvc").read_text(encoding="utf-8"))
+        outputs = pointer.get("outs") if isinstance(pointer, dict) else None
+        if not isinstance(outputs, list) or len(outputs) != 1 or not isinstance(outputs[0], dict):
+            return {"status": "error", "error": "Expected a single DVC output"}
+        output = outputs[0]
+        expected = output.get("md5")
+        if (output.get("path") != dataset.name or output.get("hash", "md5") != "md5"
+                or not isinstance(expected, str) or not re.fullmatch(r"[0-9a-f]{32}", expected)):
+            return {"status": "error", "error": "No matching DVC file checksum"}
+        checksum = hashlib.md5(usedforsecurity=False)
+        with dataset.open("rb") as stream:
+            for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                checksum.update(chunk)
+    except (OSError, UnicodeError, yaml.YAMLError):
+        return {"status": "error", "error": "Cannot read tracked data or its DVC pointer"}
+    return {"status": "success", "data_has_changed": checksum.hexdigest() != expected}
+
+
+def dvc_check_tracked_changes(target_file: str = NATIVE.data_path + ".dvc") -> Dict[str, Any]:
     """Check tracked file changes, not live prediction drift; return errors explicitly."""
     cmd = f"dvc status {target_file}" if os.path.exists(target_file) else "dvc status"
     res = _run_safe_command(cmd)
@@ -164,12 +192,12 @@ def dvc_check_tracked_changes(target_file: str = "data/raw_data.csv.dvc") -> Dic
     }
 
 
-def dvc_detect_changes(target_file: str = "data/raw_data.csv.dvc") -> Dict[str, Any]:
+def dvc_detect_changes(target_file: str = NATIVE.data_path + ".dvc") -> Dict[str, Any]:
     """Compatibility alias for the tracked change check."""
     return dvc_check_tracked_changes(target_file)
 
 
-def dvc_compare_versions(commit_a: str, commit_b: str, target_path: str = "data/raw_data.csv") -> Dict[str, Any]:
+def dvc_compare_versions(commit_a: str, commit_b: str, target_path: str = NATIVE.data_path) -> Dict[str, Any]:
     """
     Task 1.4: Compare dataset versions between two Git commits by inspecting .dvc pointer changes.
     Returns authentic MD5 hashes from each commit and detected differences.

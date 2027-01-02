@@ -9,11 +9,11 @@ from fastapi.exception_handlers import request_validation_exception_handler
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import PlainTextResponse
 from opentelemetry import trace
-from pydantic import BaseModel, Field, confloat, field_validator
-from typing import List, Optional
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 from api import metrics
 from api.storage import PredictionStore
 from api.tracing import configure
+from training.runtime import NATIVE
 
 MODEL = None
 APP_READY = False
@@ -27,14 +27,18 @@ async def lifespan(app: FastAPI):
     """Modern FastAPI lifespan context manager for startup and shutdown."""
     global MODEL, APP_READY, LOADED_VERSION, STORE
     version = os.getenv("MODEL_VERSION", "")
-    name = os.getenv("MODEL_NAME", "iris_classifier")
+    name = NATIVE.model_name
     MODEL, APP_READY, LOADED_VERSION = None, False, None
     STORE = None
     configure("mlops-inference")
     try:
-        if not version.isdecimal() or not name.replace("_", "").isalnum():
-            raise ValueError("MODEL_VERSION must be numeric and MODEL_NAME must be an identifier")
+        if not version.isascii() or not version.isdecimal() or os.getenv("MODEL_NAME", name) != name:
+            raise ValueError("Version or model does not match the configured pipeline")
         MODEL = mlflow.sklearn.load_model(f"models:/{name}/{version}")
+        if list(getattr(MODEL, "feature_names_in_", NATIVE.columns)) != NATIVE.columns:
+            raise ValueError("Model input columns do not match the pipeline schema")
+        if getattr(MODEL, "pipeline_classes_", NATIVE.classes) != NATIVE.classes:
+            raise ValueError("Model target classes do not match the pipeline schema")
         if os.getenv("DATABASE_URL"):
             STORE = PredictionStore(os.environ["DATABASE_URL"])
         LOADED_VERSION = version
@@ -58,23 +62,21 @@ app = FastAPI(
 
 
 class PredictionRequest(BaseModel):
-    features: List[confloat(gt=0, allow_inf_nan=False)] = Field(
-        ..., min_length=4, max_length=4, examples=[[5.1, 3.5, 1.4, 0.2]],
-        description="Four positive, finite iris measurements in centimetres",
-    )
+    model_config = ConfigDict(extra="forbid")
+    features: list[float | str] | dict[str, float | str] = Field(
+        description="Ordered values or a named object for " + ", ".join(NATIVE.columns))
 
     @field_validator("features", mode="before")
     @classmethod
-    def reject_booleans(cls, values):
-        if isinstance(values, list) and any(isinstance(value, bool) for value in values):
-            raise ValueError("Features must be numeric measurements")
-        return values
+    def validate_inputs(cls, values):
+        return NATIVE.parse_features(values)
 
 
 class PredictionResponse(BaseModel):
     prediction_id: str
-    prediction: int
-    probabilities: Optional[List[float]] = None
+    prediction: int | float
+    probabilities: list[float] | None = None
+    class_name: str | None = None
     model_version: str
     app_version: str
 
@@ -113,7 +115,9 @@ def get_version():
     """Returns application and model metadata."""
     return {
         "app_version": os.getenv("APP_VERSION", "1.0.0"),
-        "model_name": os.getenv("MODEL_NAME", "iris_classifier"),
+        "model_name": NATIVE.model_name,
+        "pipeline_id": NATIVE.id,
+        "task": NATIVE.task,
         "model_version": LOADED_VERSION,
         "environment": os.getenv("ENVIRONMENT", "production"),
     }
@@ -130,14 +134,13 @@ def predict(request: PredictionRequest):
             detail="Registered model version is not loaded.",
         )
 
-    features = pd.DataFrame(
-        [request.features], columns=["sepal_length", "sepal_width", "petal_length", "petal_width"]
-    )
+    features = pd.DataFrame([request.features], columns=NATIVE.columns)
 
     try:
         with tracer.start_as_current_span("inference.predict") as span:
             span.set_attribute("model.version", LOADED_VERSION)
-            pred = int(MODEL.predict(features)[0])
+            raw = MODEL.predict(features)[0]
+            pred = NATIVE.outcome(raw.item() if hasattr(raw, "item") else raw)
             probs = MODEL.predict_proba(features)[0].tolist() if hasattr(MODEL, "predict_proba") else None
             prediction_id = str(uuid.uuid4())
             if STORE is not None:
@@ -152,6 +155,7 @@ def predict(request: PredictionRequest):
     return PredictionResponse(
         prediction_id=prediction_id,
         prediction=pred,
+        class_name=NATIVE.classes[pred] if NATIVE.task == "classification" else None,
         probabilities=probs,
         model_version=LOADED_VERSION,
         app_version=os.getenv("APP_VERSION", "1.0.0"),

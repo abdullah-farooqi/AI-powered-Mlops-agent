@@ -1,3 +1,4 @@
+import csv
 from datetime import datetime, timedelta
 import os
 import sys
@@ -17,6 +18,8 @@ except ImportError:
 
 logger = logging.getLogger("airflow.task")
 
+from training.runtime import NATIVE  # noqa: E402 - use the training package mounted above
+
 default_args = {
     "owner": "mlops_agent",
     "depends_on_past": False,
@@ -30,35 +33,31 @@ default_args = {
 
 def validate_data(**kwargs):
     """Stage 1: Validate dataset schema, non-emptiness, and format."""
-    data_path = os.getenv("DATA_PATH", "data/raw_data.csv")
+    data_path = NATIVE.data_path
     logger.info(f"Validating dataset at: {data_path}")
     if not os.path.exists(data_path):
         raise FileNotFoundError(f"Validation failure: Dataset '{data_path}' not found.")
 
-    with open(data_path, "r") as f:
-        lines = [line.strip() for line in f if line.strip()]
-
-    if len(lines) <= 1:
+    with open(data_path, newline="", encoding="utf-8-sig") as f:
+        records = csv.reader(f)
+        header = next(records, [])
+        count = sum(1 for row in records if row)
+    if not count:
         raise ValueError("Validation failure: Dataset is empty or contains header only.")
 
-    header = lines[0].split(",")
-    expected_cols = ["sepal_length", "sepal_width", "petal_length", "petal_width", "target"]
-    if header != expected_cols:
+    expected_cols = [*NATIVE.columns, NATIVE.target]
+    if len(set(header)) != len(header) or not set(expected_cols).issubset(header):
         raise ValueError(f"Validation failure: Schema mismatch. Expected {expected_cols}, got {header}")
 
-    logger.info(f"Data validation passed: {len(lines) - 1} records verified.")
-    return {"status": "validated", "record_count": len(lines) - 1}
+    logger.info("Data validation passed: %s records verified.", count)
+    return {"status": "validated", "record_count": count}
 
 
 def preprocess_data(**kwargs):
     """Stage 2: Feature verification and sanitization."""
     logger.info("Executing preprocessing: Checking feature distributions and missing values.")
-    data_path = os.getenv("DATA_PATH", "data/raw_data.csv")
-    import pandas as pd
-
-    df = pd.read_csv(data_path)
-    if df.isnull().sum().sum() > 0:
-        raise ValueError("Preprocessing failure: Missing values detected.")
+    from training.contract import read_dataset
+    df = read_dataset(NATIVE.data_path, NATIVE)
     logger.info(f"Preprocessing completed. Shape: {df.shape}")
     return {"status": "preprocessed", "shape": list(df.shape)}
 
@@ -71,7 +70,7 @@ def train_model(**kwargs):
     run_id = train_and_log(
         n_estimators=50,
         max_depth=4,
-        data_path="data/raw_data.csv",
+        data_path=NATIVE.data_path,
         run_name="airflow-automated-run",
         register_model=True,
         airflow_dag_run_id=kwargs.get("run_id", ""),
@@ -96,35 +95,25 @@ def evaluate_model(**kwargs):
     from training.lifecycle import evaluate_run
     tracking_uri = os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000")
     metrics = evaluate_run(run_id, tracking_uri)
-    f1 = metrics["f1_score"]
-    acc = metrics["accuracy"]
-
-    logger.info(f"Retrieved authentic metrics: F1={f1:.4f}, Accuracy={acc:.4f}")
-    if ti:
-        ti.xcom_push(key="eval_f1_score", value=f1)
-        ti.xcom_push(key="eval_accuracy", value=acc)
-    return {"f1_score": f1, "accuracy": acc}
+    logger.info("Retrieved evaluation metrics: %s", metrics)
+    for name, score in metrics.items():
+        ti.xcom_push(key="eval_" + name, value=score)
+    return metrics
 
 
 def quality_gate(**kwargs):
-    """
-    Stage 5: Quality Gate.
-    Enforces minimum F1 threshold (0.75). A failure stops execution and blocks promotion!
-    """
+    """Block promotion when the configured classification or regression gate fails."""
     ti = kwargs.get("ti")
     if not ti:
         raise ValueError("Quality Gate failure: Task instance context missing.")
 
-    f1 = ti.xcom_pull(key="eval_f1_score", task_ids="model_evaluation")
-    if f1 is None:
-        raise ValueError("Quality Gate failure: No F1 score received from upstream model evaluation stage.")
+    score = ti.xcom_pull(key="eval_" + NATIVE.metric, task_ids="model_evaluation")
+    if score is None:
+        raise ValueError("Quality Gate failure: No score received from model evaluation.")
 
     from training.lifecycle import enforce_quality
-    min_threshold = 0.75
-    logger.info(f"Enforcing Quality Gate: F1={f1:.4f} vs threshold={min_threshold}")
-    enforce_quality(f1, min_threshold)
-
-    logger.info(f"Quality Gate PASSED: Model F1 ({f1:.4f}) >= {min_threshold}")
+    enforce_quality(score)
+    logger.info("Quality gate passed for %s=%s at %s", NATIVE.metric, score, NATIVE.quality_threshold)
     return {"quality_gate": "passed"}
 
 
@@ -142,7 +131,7 @@ def promote_model(**kwargs):
 
     from training.lifecycle import promote_run
     tracking_uri = os.getenv("MLFLOW_TRACKING_URI", "http://localhost:5000")
-    model_name = "iris_classifier"
+    model_name = NATIVE.model_name
     version = promote_run(run_id, tracking_uri, model_name)
     logger.info("Promoted %s version %s from run %s as candidate", model_name, version, run_id)
 
@@ -151,7 +140,7 @@ def promote_model(**kwargs):
 
 # Airflow 2.10 DAG definition.
 with DAG(
-    dag_id="ml_training_pipeline",
+    dag_id=NATIVE.dag_id,
     default_args=default_args,
     description="Production MLOps training DAG: validation -> preprocessing -> training -> evaluation -> quality_gate",
     schedule=None,

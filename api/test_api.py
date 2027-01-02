@@ -14,7 +14,7 @@ class FakeModel:
         return [1]
 
     def predict_proba(self, features):
-        return np.array([[0.1, 0.8, 0.1]])
+        return np.array([[0.2, 0.8]])
 
 
 def test_probes_and_prediction(monkeypatch):
@@ -27,7 +27,7 @@ def test_probes_and_prediction(monkeypatch):
             assert liveness_probe()["status"] == "alive"
             assert readiness_probe()["model_version"] == "7"
             assert get_version()["model_version"] == "7"
-            result = predict(PredictionRequest(features=[5.1, 3.5, 1.4, 0.2]))
+            result = predict(PredictionRequest(features=[-4, 3.5, "web"]))
             assert result.prediction == 1
             assert result.prediction_id
             with pytest.raises(ValidationError):
@@ -47,7 +47,7 @@ def test_missing_model_is_unavailable(monkeypatch):
                 readiness_probe()
             assert ready.value.status_code == 503
             with pytest.raises(HTTPException) as inference:
-                predict(PredictionRequest(features=[5.1, 3.5, 1.4, 0.2]))
+                predict(PredictionRequest(features=[-4, 3.5, "web"]))
             assert inference.value.status_code == 503
 
     asyncio.run(exercise())

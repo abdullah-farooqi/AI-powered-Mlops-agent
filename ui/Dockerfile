@@ -1,7 +1,7 @@
 FROM node:22-alpine AS build
 WORKDIR /app
-COPY ui/package.json ./
-RUN npm install --no-audit --no-fund
+COPY ui/package.json ui/package-lock.json ./
+RUN npm ci --no-audit --no-fund
 COPY ui/ ./
 ARG VITE_CONTROL_URL=http://localhost:8002
 ARG VITE_KEYCLOAK_URL=http://localhost:8081

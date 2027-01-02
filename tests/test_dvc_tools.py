@@ -1,4 +1,7 @@
+import hashlib
+
 from agent.tools.dvc_tools import (
+    dvc_dataset_status,
     dvc_list_tracked_data,
     dvc_get_dataset_version,
     dvc_compare_versions,
@@ -12,6 +15,22 @@ def test_dvc_list_tracked_data():
     assert res["status"] == "success"
     assert "tracked_files_count" in res
     assert "tracked_datasets" in res
+
+
+def test_read_only_dataset_status(tmp_path):
+    dataset = tmp_path / "training.csv"
+    pointer = tmp_path / "training.csv.dvc"
+    assert dvc_dataset_status(str(dataset))["status"] == "error"
+    dataset.write_bytes(b"data")
+    checksum = hashlib.md5(dataset.read_bytes(), usedforsecurity=False).hexdigest()
+    pointer.write_text(f"outs:\n- path: training.csv\n  md5: {checksum}\n")
+    assert dvc_dataset_status(str(dataset)) == {"status": "success", "data_has_changed": False}
+    dataset.write_bytes(b"changed")
+    assert dvc_dataset_status(str(dataset)) == {"status": "success", "data_has_changed": True}
+    pointer.write_text(f"outs:\n- path: different.csv\n  md5: {checksum}\n")
+    assert dvc_dataset_status(str(dataset))["status"] == "error"
+    pointer.write_text("outs: [invalid")
+    assert dvc_dataset_status(str(dataset))["status"] == "error"
 
 
 def test_dvc_get_dataset_version_local():

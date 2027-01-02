@@ -1,3 +1,11 @@
+# Current architecture
+
+The current application has two integration paths. A native pipeline is configured from an operator-owned CSV and profile; Airflow trains it, MLflow stores the candidate, and a version-pinned FastAPI service serves it. The agent coordinates the configured DVC, MLflow, Airflow, and Kubernetes targets through scoped tools. A connected pipeline keeps its own trainer and orchestrator. Its worker publishes run events, predictions, and reference samples through a token restricted to that pipeline, and can claim only an approved rerun request.
+
+Keycloak roles guard the control API. The control service records evidence, optional provider-assisted diagnosis, an exact action proposal, one-use approval, execution state, and verification in PostgreSQL. Native deployment checks the MLflow run's pipeline tag, patches the configured Kubernetes deployment, and verifies the live API before changing the champion alias. Connected reruns require a linked terminal run event before completion. Each pipeline has a separate PostgreSQL schema for predictions, incidents, reports, and audit entries. The monitor measures drift against the reference for the served version or connected run and records unknown when the evidence is insufficient.
+
+See [README.md](README.md) for configuration and current verification commands. The assignment report below records the original Iris demonstration and contains historical examples and identifiers; it does not describe the current deployment defaults.
+
 # MLOps AI Agent — System Architecture & Technical Report
 **Course:** MLOps & Production AI Engineering | Fall 2026  
 **Assignment:** Assignment No. 3 — Building a Production-Ready MLOps AI Agent  

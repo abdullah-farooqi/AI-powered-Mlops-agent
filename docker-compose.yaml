@@ -30,6 +30,9 @@ services:
   # Apache Airflow Standalone
   # -------------------------------------------------------------
   airflow:
+    configs: &pipeline_config
+      - source: pipeline
+        target: /etc/mlops/pipeline.json
     image: apache/airflow:2.10.2-python3.11
     container_name: mlops-airflow
     restart: unless-stopped
@@ -37,6 +40,7 @@ services:
       - "${AIRFLOW_PORT:-8080}:8080"
     environment:
       - AIRFLOW__CORE__LOAD_EXAMPLES=False
+      - PIPELINE_CONFIG=/etc/mlops/pipeline.json
       - AIRFLOW__CORE__DAGS_ARE_PAUSED_AT_CREATION=False
       - AIRFLOW__API__AUTH_BACKENDS=airflow.api.auth.backend.basic_auth
       - _AIRFLOW_DB_MIGRATE=true
@@ -63,12 +67,13 @@ services:
       start_period: 5m
 
   api:
+    configs: *pipeline_config
     build: .
     ports:
       - "127.0.0.1:${API_PORT:-8001}:8000"
     environment:
       - MLFLOW_TRACKING_URI=http://mlflow:5000
-      - MODEL_NAME=iris_classifier
+      - PIPELINE_CONFIG=/etc/mlops/pipeline.json
       - MODEL_VERSION=${MODEL_VERSION:-0}
       - DATABASE_URL=postgresql+psycopg://mlops:${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD}@postgres:5432/mlops
       - FEATURE_SAMPLE_RATE=${FEATURE_SAMPLE_RATE:-0.1}
@@ -117,6 +122,7 @@ services:
         condition: service_healthy
 
   control:
+    configs: *pipeline_config
     build:
       context: .
       dockerfile: control/Dockerfile
@@ -131,21 +137,22 @@ services:
       OIDC_JWKS_URL: http://keycloak:8080/realms/mlops/protocol/openid-connect/certs
       OIDC_AUDIENCE: mlops-control
       UI_ORIGIN: http://localhost:5173
+      PIPELINE_CONFIG: /etc/mlops/pipeline.json
       INFERENCE_URL: http://api:8000
       MLFLOW_TRACKING_URI: http://mlflow:5000
+      MLFLOW_UI_URL: http://localhost:${MLFLOW_PORT:-5060}
       AIRFLOW_BASE_URL: http://airflow:8080
+      AIRFLOW_UI_URL: http://localhost:${AIRFLOW_PORT:-8080}
+      GRAFANA_URL: http://localhost:3000
       AIRFLOW_USERNAME: ${AIRFLOW_USER:-admin}
       AIRFLOW_PASSWORD: ${AIRFLOW_PASSWORD:?Set AIRFLOW_PASSWORD}
-      POD_MLFLOW_TRACKING_URI: ${POD_MLFLOW_TRACKING_URI:-http://mlflow:5000}
-      K8S_INFERENCE_URL: ${K8S_INFERENCE_URL:-http://api:8000}
+      POD_MLFLOW_TRACKING_URI: ${POD_MLFLOW_TRACKING_URI:-}
+      K8S_INFERENCE_URL: ${K8S_INFERENCE_URL:-}
       REPORT_DIR: /reports
       OTEL_EXPORTER_OTLP_ENDPOINT: http://tempo:4318
       OPENAI_BASE_URL: ${OPENAI_BASE_URL:-}
     volumes:
       - ./data:/app/data:ro
-      - ./.dvc:/app/.dvc:ro
-      - ./.git:/app/.git:ro
-      - ./dvc.yaml:/app/dvc.yaml:ro
       - reports:/reports
     depends_on:
       postgres:
@@ -154,6 +161,7 @@ services:
         condition: service_started
 
   monitor:
+    configs: *pipeline_config
     build:
       context: .
       dockerfile: control/Dockerfile
@@ -164,6 +172,7 @@ services:
       INFERENCE_URL: http://api:8000
       MLFLOW_TRACKING_URI: http://mlflow:5000
       ALERTMANAGER_URL: http://alertmanager:9093
+      PIPELINE_CONFIG: /etc/mlops/pipeline.json
       REPORT_DIR: /reports
       DRIFT_MIN_SAMPLES: ${DRIFT_MIN_SAMPLES:-30}
       MONITOR_INTERVAL_SECONDS: ${MONITOR_INTERVAL_SECONDS:-300}
@@ -232,6 +241,10 @@ services:
     depends_on:
       - prometheus
       - tempo
+
+configs:
+  pipeline:
+    file: ${PIPELINE_CONFIG:-./pipeline.json}
 
 volumes:
   postgres_data:
